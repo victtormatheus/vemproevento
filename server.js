@@ -83,20 +83,26 @@ CREATE TABLE IF NOT EXISTS accounts (id SERIAL PRIMARY KEY, name TEXT, email TEX
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS events (id SERIAL PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
 CREATE TABLE IF NOT EXISTS ticket_types (id SERIAL PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER);
-CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
+CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
 CREATE TABLE IF NOT EXISTS tickets (id SERIAL PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
 ` : `
 CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS ticket_types (id INTEGER PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER);
-CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
 `;
 
 async function initDb() {
   await db.exec(DDL); // cria as tabelas na 1ª conexão (idempotente)
   if (!pool) { try { await db.exec("ALTER TABLE events ADD COLUMN cover TEXT DEFAULT ''"); } catch {} } // banco SQLite antigo
+  // Colunas do Pix direto na página (bancos já existentes, Neon ou SQLite).
+  for (const col of ['payment_method','pix_qr_code','pix_qr_base64','pix_expires_at','mp_init_point']) {
+    try { await db.exec(pool
+      ? `ALTER TABLE orders ADD COLUMN IF NOT EXISTS ${col} TEXT DEFAULT ''`
+      : `ALTER TABLE orders ADD COLUMN ${col} TEXT DEFAULT ''`); } catch {}
+  }
   // Evento de teste R$ 1,00 (só cria uma vez).
   // Era R$ 0,50, mas nesse valor o Checkout Pro abriu SEM a opção Pix
   // (só saldo/cartões/Google Pay) — R$ 1,00 é o menor valor seguro pro Pix aparecer.
@@ -171,6 +177,9 @@ button,.btn{background:#6d28d9;color:#fff;border:0;padding:13px 22px;border-radi
 .cover-default{width:100%;height:200px;border-radius:12px;margin-bottom:12px;background:linear-gradient(135deg,#6d28d9,#db2777 60%,#f59e0b);display:flex;align-items:center;justify-content:center;font-size:72px}
 .cover-default.big{height:300px;font-size:110px}
 .btn-danger{background:#b91c1c}.btn-light{background:#ede9fe;color:#6d28d9}
+.payopt{display:block;border:2px solid #e6def7;border-radius:12px;padding:13px;margin:10px 0;cursor:pointer}
+.payopt input{width:auto;margin:0 8px 0 0}.pixqr{width:260px;max-width:80vw;display:block;margin:14px auto}
+textarea.copy{font-size:13px;word-break:break-all}
 </style></head><body><header><a href="/" style="font-size:20px">🎟️ VemProEvento</a><a href="/">Explorar</a><a href="/meus-ingressos">Ingressos</a>
 ${user ? `<a href="/organizar">Organizar</a><a href="/sair">Sair (${esc(user.name)})</a>` : '<a href="/entrar">Entrar</a><a href="/criar-conta">Criar conta</a>'}
 </header><main>${body}</main></body></html>`;
@@ -211,14 +220,15 @@ async function confirmOrder(order) {
 // Atenção (conta, não código): o Pix só aparece se a conta vendedora do
 // Mercado Pago tiver uma CHAVE PIX cadastrada; e compra de teste deve ser
 // feita como outro comprador (não logado na conta que recebe).
-function buildPreferencePayload(order, ev, items, baseUrl) {
+function buildPreferencePayload(order, ev, items, baseUrl, opts = {}) {
   return {
     items: items.map(i => ({ title: `${ev.title} — ${i.name}`, quantity: i.qty, unit_price: Number(i.price), currency_id: 'BRL' })),
     payer: { name: order.buyer_name, email: order.buyer_email },
     external_reference: order.code,
     binary_mode: false,
     payment_methods: {
-      excluded_payment_types: [{ id: 'ticket' }, { id: 'atm' }], // boleto e caixa eletrônico fora; Pix (bank_transfer) e cartão liberados
+      // Cartão escolhido no site: Pix fora daqui (Pix é direto na página).
+      excluded_payment_types: [{ id: 'ticket' }, { id: 'atm' }, ...(opts.cardOnly ? [{ id: 'bank_transfer' }] : [])],
       excluded_payment_methods: [],
       installments: 12,
       default_installments: 1,
@@ -239,33 +249,110 @@ async function mpPostPreference(payload) {
   return { ok: res.ok, status: res.status, data };
 }
 
-async function mpCreatePreference(order, ev, items, baseUrl) {
-  const payload = buildPreferencePayload(order, ev, items, baseUrl);
+async function mpCreatePreference(order, ev, items, baseUrl, opts = {}) {
+  const payload = buildPreferencePayload(order, ev, items, baseUrl, opts);
   let r = await mpPostPreference(payload);
   if (!r.ok) {
     // Fallback automático: segunda tentativa com payment_methods mínimo
     // (só boleto/caixa fora, sem nenhum padrão forçado), pra compra não
     // quebrar por configuração de método de pagamento da conta.
-    const retry = { ...payload, payment_methods: { excluded_payment_types: [{ id: 'ticket' }, { id: 'atm' }], installments: 12 } };
+    const retry = { ...payload, payment_methods: { excluded_payment_types: payload.payment_methods.excluded_payment_types, installments: 12 } };
     r = await mpPostPreference(retry);
   }
   if (!r.ok) throw new Error('Mercado Pago: ' + (r.data.message || r.status));
-  await db.prepare('UPDATE orders SET mp_preference_id=? WHERE id=?').run(r.data.id, order.id);
+  await db.prepare('UPDATE orders SET mp_preference_id=?, mp_init_point=? WHERE id=?').run(r.data.id, r.data.init_point || '', order.id);
   return r.data.init_point;
 }
 
+// ---- Pix direto na página (sem sair do VemProEvento) ----
+// POST /v1/payments com payment_method_id 'pix': o Mercado Pago devolve o
+// QR Code (qr_code_base64) e o copia-e-cola (qr_code) pra exibir aqui mesmo.
+// O comprador paga de QUALQUER banco. Cartão continua no Checkout Pro
+// (exige a tela do Mercado Pago). Pedido pendente NÃO libera ingresso:
+// só confirma com status 'approved' vindo da API/webhook.
+const PIX_EXPIRES_MIN = 30;
+const pixExpiration = (from = Date.now()) => new Date(from + PIX_EXPIRES_MIN * 60000);
+// MP espera ISO com fuso, ex.: 2027-01-01T12:30:00.000-03:00
+const mpDate = d => new Date(d.getTime() - 3 * 3600000).toISOString().replace('Z', '-03:00');
+
+function buildPixPaymentPayload(order, ev, baseUrl, cpf) {
+  const parts = String(order.buyer_name || '').trim().split(/\s+/);
+  const payer = { email: order.buyer_email, first_name: parts[0] || 'Comprador' };
+  if (parts.length > 1) payer.last_name = parts.slice(1).join(' ');
+  const doc = String(cpf || '').replace(/\D/g, '');
+  if (doc.length === 11) payer.identification = { type: 'CPF', number: doc };
+  return {
+    transaction_amount: Math.round(Number(order.total) * 100) / 100,
+    description: `Ingresso — ${ev.title}`.slice(0, 255),
+    payment_method_id: 'pix',
+    payer,
+    external_reference: order.code,
+    notification_url: `${baseUrl}/webhook/mercadopago`,
+    date_of_expiration: mpDate(pixExpiration()),
+  };
+}
+
+function mpFriendlyError(data, status) {
+  const raw = String(data?.message || '');
+  const causes = (data?.cause || []).map(c => String(c.code || '') + ' ' + String(c.description || '')).join(' ');
+  console.error('Mercado Pago erro', status, raw, causes);
+  if (/identification|document|cpf/i.test(raw + causes))
+    return 'O Mercado Pago pediu o CPF do comprador pra gerar o Pix. Volta no evento, preenche o CPF e tenta de novo.';
+  if (/email|payer/i.test(raw + causes))
+    return 'Confere teu nome e e-mail e tenta de novo — o Mercado Pago não aceitou os dados do comprador.';
+  if (/pix|payment_method|not.*enabled|disabled/i.test(raw + causes))
+    return 'O Pix não está liberado na conta que recebe. Avisa o organizador (precisa de chave Pix cadastrada no Mercado Pago).';
+  return 'Não consegui gerar o Pix agora. Espera alguns segundos e toca em "Gerar o Pix de novo".';
+}
+
+async function mpCreatePixPayment(order, ev, baseUrl, cpf, idempotencyKey) {
+  if (order.mp_payment_id && order.pix_qr_code) return order; // já gerado: não duplica
+  const res = await fetch('https://api.mercadopago.com/v1/payments', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + MP_TOKEN,
+      'Content-Type': 'application/json',
+      'X-Idempotency-Key': idempotencyKey || (order.code + '-pix'),
+    },
+    body: JSON.stringify(buildPixPaymentPayload(order, ev, baseUrl, cpf)),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.id) throw new Error(mpFriendlyError(data, res.status));
+  const td = data.point_of_interaction?.transaction_data || {};
+  if (!td.qr_code) throw new Error('O Mercado Pago não devolveu o QR Code do Pix. Tenta de novo em alguns segundos.');
+  await db.prepare("UPDATE orders SET payment_method='pix', mp_payment_id=?, pix_qr_code=?, pix_qr_base64=?, pix_expires_at=? WHERE id=?")
+    .run(String(data.id), td.qr_code, td.qr_code_base64 || '', data.date_of_expiration || pixExpiration().toISOString(), order.id);
+  const fresh = await db.prepare('SELECT * FROM orders WHERE id=?').get(order.id);
+  if (data.status === 'approved') await confirmOrder(fresh);
+  return await db.prepare('SELECT * FROM orders WHERE id=?').get(order.id);
+}
+
+const pixExpired = order => Boolean(order.payment_method === 'pix' && order.status === 'pendente'
+  && order.pix_expires_at && new Date(order.pix_expires_at).getTime() < Date.now());
+
+// Confere na API se pagou (polling da página, webhook e volta do cartão
+// usam o mesmo caminho). Só confirma 'approved' do pedido certo e no valor.
 async function mpCheckPayment(order) {
-  if (!MP_TOKEN || order.status === 'confirmado') return order.status;
-  const res = await fetch(`https://api.mercadopago.com/v1/payments/search?external_reference=${encodeURIComponent(order.code)}`, { headers: { Authorization: 'Bearer ' + MP_TOKEN } });
-  if (!res.ok) return order.status;
-  const data = await res.json();
-  const approved = (data.results || []).find(p => p.status === 'approved');
-  if (approved) {
-    await db.prepare('UPDATE orders SET mp_payment_id=? WHERE id=?').run(String(approved.id), order.id);
-    await confirmOrder(order);
-    return 'confirmado';
-  }
-  return order.status;
+  if (!MP_TOKEN || order.status === 'confirmado') return { status: order.status, mpStatus: '' };
+  try {
+    let payments = [];
+    if (order.mp_payment_id) {
+      const r = await fetch(`https://api.mercadopago.com/v1/payments/${order.mp_payment_id}`, { headers: { Authorization: 'Bearer ' + MP_TOKEN } });
+      if (r.ok) payments = [await r.json()];
+    } else {
+      const r = await fetch(`https://api.mercadopago.com/v1/payments/search?external_reference=${encodeURIComponent(order.code)}`, { headers: { Authorization: 'Bearer ' + MP_TOKEN } });
+      if (r.ok) payments = (await r.json()).results || [];
+    }
+    const mine = payments.filter(p => p.external_reference === order.code
+      && Math.abs(Number(p.transaction_amount) - Number(order.total)) < 0.01);
+    const approved = mine.find(p => p.status === 'approved');
+    if (approved) {
+      await db.prepare('UPDATE orders SET mp_payment_id=? WHERE id=?').run(String(approved.id), order.id);
+      await confirmOrder(order);
+      return { status: 'confirmado', mpStatus: 'approved' };
+    }
+    return { status: order.status, mpStatus: mine[0]?.status || '' };
+  } catch (e) { console.error('mpCheckPayment', e.message); return { status: order.status, mpStatus: '' }; }
 }
 
 function parseBody(req) {
@@ -300,7 +387,7 @@ const server = http.createServer(async (req, res) => {
         if (r.ok) {
           const p = await r.json();
           const order = await db.prepare('SELECT * FROM orders WHERE code=?').get(p.external_reference || '');
-          if (order && p.status === 'approved') { await db.prepare('UPDATE orders SET mp_payment_id=? WHERE id=?').run(String(p.id), order.id); await confirmOrder(order); }
+          if (order) await mpCheckPayment({ ...order, mp_payment_id: order.mp_payment_id || String(p.id) });
         }
       }
       res.writeHead(200); return res.end('ok');
@@ -327,8 +414,11 @@ const server = http.createServer(async (req, res) => {
         ${types.map(t => `<label>${esc(t.name)} — ${t.price === 0 ? 'Grátis' : money(t.price)}<input type="number" name="qty_${t.id}" min="0" max="10" value="0"></label>`).join('')}
         <label>Teu nome<input name="buyer_name" required></label>
         <label>Teu e-mail (o ingresso vai pra ele)<input name="buyer_email" type="email" required></label>
+        <label>CPF (só se for pagar no Pix e o banco pedir)<input name="buyer_cpf" inputmode="numeric" placeholder="000.000.000-00"></label>
+        <label class="payopt"><input type="radio" name="payment_method" value="pix" checked><b>Pix</b> — QR Code aqui na página, paga de qualquer banco</label>
+        <label class="payopt"><input type="radio" name="payment_method" value="cartao"><b>Cartão</b> — continua na tela segura do Mercado Pago (dá pra parcelar)</label>
         <button>Ir pro pagamento</button>
-        <p class="muted">Pix ou cartão pelo Mercado Pago. Evento grátis confirma na hora.</p></form>`, user));
+        <p class="muted">Evento grátis confirma na hora.</p></form>`, user));
     }
 
     const buyMatch = url.pathname.match(/^\/comprar\/(\d+)$/);
@@ -340,16 +430,54 @@ const server = http.createServer(async (req, res) => {
       if (!items.length) return send(layout('Ops', '<p class="err">Escolhe pelo menos 1 ingresso.</p>', user));
       const total = items.reduce((s, i) => s + i.price * i.qty, 0);
       if (total > 0 && total < MP_MIN_PAID) return send(layout('Ops', '<p class="err">Compra paga abaixo de R$ 1,00 não libera o Pix no Mercado Pago. O organizador precisa ajustar o preço do ingresso pra R$ 1,00 ou mais (ou deixar grátis).</p>', user));
+      if (!String(form.buyer_name || '').trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.buyer_email || ''))
+        return send(layout('Ops', '<p class="err">Preenche teu nome e um e-mail válido — o ingresso vai pra ele.</p><p><a href="/evento/' + ev.id + '">Voltar</a></p>', user));
+      const method = form.payment_method === 'cartao' ? 'cartao' : 'pix';
       const orderCode = code('PED');
-      const ord = await db.prepare('INSERT INTO orders (code,event_id,buyer_name,buyer_email,total,fee) VALUES (?,?,?,?,?,?)')
-        .run(orderCode, ev.id, form.buyer_name, form.buyer_email, total, +(total * FEE).toFixed(2));
+      const ord = await db.prepare('INSERT INTO orders (code,event_id,buyer_name,buyer_email,total,fee,payment_method) VALUES (?,?,?,?,?,?,?)')
+        .run(orderCode, ev.id, form.buyer_name.trim(), form.buyer_email.trim(), total, +(total * FEE).toFixed(2), total === 0 ? '' : method);
       for (const i of items) for (let n = 0; n < i.qty; n++)
         await db.prepare('INSERT INTO tickets (order_id,code,ticket_type_name) VALUES (?,?,?)').run(ord.lastInsertRowid, code('ING'), i.name);
       const order = await db.prepare('SELECT * FROM orders WHERE id=?').get(ord.lastInsertRowid);
       if (total === 0) { await confirmOrder(order); return redirect('/pedido/' + orderCode); }
       if (!MP_TOKEN) return send(layout('Pagamento', '<p class="err">Pagamento ainda não conectado (falta MP_ACCESS_TOKEN no servidor). Pedido ' + orderCode + ' ficou pendente.</p>', user));
-      const initPoint = await mpCreatePreference(order, ev, items, baseUrl);
+      if (method === 'pix') {
+        // Pix direto: gera o QR e mostra na página do pedido (sem sair do site).
+        // Se falhar, a página do pedido mostra o erro em português e o botão de tentar de novo.
+        try { await mpCreatePixPayment(order, ev, baseUrl, form.buyer_cpf); }
+        catch (e) { console.error('pix', orderCode, e.message); }
+        return redirect('/pedido/' + orderCode);
+      }
+      const initPoint = await mpCreatePreference(order, ev, items, baseUrl, { cardOnly: true });
       return redirect(initPoint);
+    }
+
+    const statusMatch = url.pathname.match(/^\/pedido\/([\w-]+)\/status$/);
+    if (statusMatch) {
+      let order = await db.prepare('SELECT * FROM orders WHERE code=?').get(statusMatch[1]);
+      if (!order) { res.writeHead(404, { 'Content-Type': 'application/json' }); return res.end('{"status":"nao-achei"}'); }
+      if (order.status === 'pendente') { await mpCheckPayment(order); order = await db.prepare('SELECT * FROM orders WHERE id=?').get(order.id); }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ status: order.status, expirado: pixExpired(order) }));
+    }
+
+    const novoPixMatch = url.pathname.match(/^\/pedido\/([\w-]+)\/novo-pix$/);
+    if (novoPixMatch && req.method === 'POST') {
+      let order = await db.prepare('SELECT * FROM orders WHERE code=?').get(novoPixMatch[1]);
+      if (!order) return send(layout('Não achei', '<p>Pedido não encontrado.</p>', user), 404);
+      if (order.status === 'confirmado') return redirect('/pedido/' + order.code);
+      const check = await mpCheckPayment(order);
+      order = await db.prepare('SELECT * FROM orders WHERE id=?').get(order.id);
+      if (order.status === 'confirmado') return redirect('/pedido/' + order.code);
+      const canRenew = !order.pix_qr_code || pixExpired(order) || ['rejected', 'cancelled'].includes(check.mpStatus);
+      if (canRenew && MP_TOKEN) {
+        const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(order.event_id);
+        await db.prepare("UPDATE orders SET mp_payment_id='', pix_qr_code='', pix_qr_base64='', pix_expires_at='' WHERE id=?").run(order.id);
+        order = await db.prepare('SELECT * FROM orders WHERE id=?').get(order.id);
+        try { await mpCreatePixPayment(order, ev, baseUrl, '', order.code + '-pix-' + Date.now()); }
+        catch (e) { console.error('novo pix', order.code, e.message); }
+      }
+      return redirect('/pedido/' + order.code);
     }
 
     const orderMatch = url.pathname.match(/^\/pedido\/([\w-]+)$/);
@@ -358,6 +486,12 @@ const server = http.createServer(async (req, res) => {
       if (!order) return send(layout('Não achei', '<p>Pedido não encontrado.</p>', user), 404);
       if (order.status === 'pendente') { await mpCheckPayment(order); order = await db.prepare('SELECT * FROM orders WHERE id=?').get(order.id); }
       const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(order.event_id);
+      // Pedido Pix pendente sem QR (ex.: falhou na criação): tenta gerar agora.
+      let pixError = '';
+      if (order.status === 'pendente' && order.payment_method === 'pix' && !order.pix_qr_code && MP_TOKEN) {
+        try { order = await mpCreatePixPayment(order, ev, baseUrl, ''); }
+        catch (e) { pixError = e.message; }
+      }
       const tickets = await db.prepare('SELECT * FROM tickets WHERE order_id=?').all(order.id);
       let body = `<h1>${order.status === 'confirmado' ? 'Ingresso garantido! 🎉' : 'Pedido aguardando pagamento'}</h1>
         <p>${esc(ev.title)} · ${esc(ev.date)} ${esc(ev.time)} · ${esc(ev.city)}</p>
@@ -365,9 +499,48 @@ const server = http.createServer(async (req, res) => {
       if (order.status === 'confirmado') {
         for (const t of tickets) body += `<div class="card"><b>${esc(t.ticket_type_name)}</b><br><img src="${await QRCode.toDataURL(t.code)}" width="220"><br>Código: <b>${esc(t.code)}</b>${t.used ? '<br><span class="err">Já usado</span>' : ''}</div>`;
         body += '<p>Mostra o QR Code na entrada. Também enviamos pro teu e-mail.</p>';
+      } else if (order.payment_method === 'pix' && order.pix_qr_code && !pixExpired(order)) {
+        const qrImg = order.pix_qr_base64
+          ? `<img class="pixqr" alt="QR Code do Pix" src="data:image/png;base64,${esc(order.pix_qr_base64)}">`
+          : `<img class="pixqr" alt="QR Code do Pix" src="${await QRCode.toDataURL(order.pix_qr_code)}">`;
+        body += `<div class="card" style="text-align:center"><h2>Paga no Pix de qualquer banco</h2>
+          <p>Escaneia o QR Code com o app do teu banco:</p>${qrImg}
+          <p>…ou copia o código Pix:</p>
+          <textarea class="copy" id="pixcode" readonly rows="3">${esc(order.pix_qr_code)}</textarea>
+          <p><button type="button" id="copybtn">Copiar código Pix</button></p>
+          <p class="muted">Valor: <b>${money(order.total)}</b> · esse QR vale por <b id="countdown">--:--</b></p>
+          <p class="muted">Assim que o pagamento cair, esta página libera teu ingresso sozinha. Não fecha ela.</p></div>
+          <script>
+          document.getElementById('copybtn').addEventListener('click', async function(){
+            var t = document.getElementById('pixcode'); t.select();
+            try { await navigator.clipboard.writeText(t.value); this.textContent = 'Copiado! ✅'; }
+            catch(e) { document.execCommand('copy'); this.textContent = 'Copiado! ✅'; }
+          });
+          var exp = new Date(${JSON.stringify(order.pix_expires_at || '')}).getTime();
+          function tick(){
+            var left = Math.max(0, exp - Date.now());
+            var m = Math.floor(left/60000), sec = Math.floor(left%60000/1000);
+            document.getElementById('countdown').textContent = m + ':' + String(sec).padStart(2,'0');
+            if (left <= 0) location.reload();
+          }
+          tick(); setInterval(tick, 1000);
+          setInterval(async function(){
+            try { var r = await fetch('/pedido/${esc(order.code)}/status'); var d = await r.json();
+              if (d.status === 'confirmado' || d.expirado) location.reload(); } catch(e) {}
+          }, 5000);
+          </script>`;
+      } else if (order.payment_method === 'pix') {
+        body += `<div class="card"><p class="err">${pixExpired(order) ? 'Esse QR Code do Pix venceu.' : esc(pixError || 'O QR Code do Pix ainda não foi gerado.')}</p>
+          <form method="post" action="/pedido/${esc(order.code)}/novo-pix"><button>Gerar o Pix de novo</button></form>
+          <p class="muted">Teu ingresso só libera depois que o pagamento confirmar.</p></div>`;
       } else {
-        body += `<p>Teu ingresso libera assim que o pagamento confirmar. Se já pagou, atualiza esta página em alguns segundos.</p>
-        <p><a class="btn" href="/pedido/${esc(order.code)}">Conferir pagamento</a></p>`;
+        body += `<p>Teu ingresso libera assim que o pagamento no cartão confirmar.</p>
+        ${order.mp_init_point ? `<p><a class="btn" href="${esc(order.mp_init_point)}">Continuar pagamento no cartão</a></p>` : ''}
+        <p><a class="btn btn-light" href="/pedido/${esc(order.code)}">Conferir pagamento</a></p>
+        <script>setInterval(async function(){
+          try { var r = await fetch('/pedido/${esc(order.code)}/status'); var d = await r.json();
+            if (d.status === 'confirmado') location.reload(); } catch(e) {}
+        }, 5000);</script>`;
       }
       return send(layout('Pedido', body, user));
     }
@@ -556,4 +729,4 @@ if (require.main === module) {
     + (MP_TOKEN ? ' (Mercado Pago conectado)' : ' (SEM MP_ACCESS_TOKEN)')));
 })();
 }
-module.exports = { buildPreferencePayload, MP_MIN_PAID, server, db };
+module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb };

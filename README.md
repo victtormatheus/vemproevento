@@ -1,9 +1,11 @@
 # VemProEvento — hospedagem grátis no Render
 
-Site de ingressos completo: vitrine, página do evento, compra no Pix/cartão
-(Mercado Pago Checkout Pro), ingresso com QR Code, conta de organizador,
-criar evento, painel de vendas (taxa 10%) e check-in na portaria.
-Evento de teste de R$ 1,00 já vem criado (R$ 0,50 escondia o Pix no Checkout Pro; ingresso pago precisa ser R$ 1,00 ou mais, ou 0 = grátis).
+Site de ingressos completo: vitrine, página do evento, compra no Pix
+direto na página (QR Code + copia-e-cola, paga de qualquer banco, sem
+sair do site) ou no cartão (tela segura do Mercado Pago), ingresso com
+QR Code, conta de organizador, criar evento, painel de vendas (taxa
+10%) e check-in na portaria.
+Evento de teste de R$ 1,00 já vem criado (ingresso pago precisa ser R$ 1,00 ou mais, ou 0 = grátis). O QR do Pix vale 30 minutos; vencido, a página do pedido gera outro. Ingresso só libera com pagamento aprovado.
 
 ## O que o dono precisa fazer (uma vez só, ~15 min)
 
@@ -32,12 +34,12 @@ Evento de teste de R$ 1,00 já vem criado (R$ 0,50 escondia o Pix no Checkout Pr
      comprador com QR Code, mas não vai por e-mail.
 6. **Deploy** e espera ficar verde. Abre o endereço, compra o evento de
    teste de R$ 1,00 no Pix e confere: pagou → ingresso com QR liberou.
-   - **Pix não aparece no checkout?** Quase sempre é a conta: o Pix só é
-     exibido se a conta vendedora do Mercado Pago tiver uma **chave Pix
-     cadastrada** (app do Mercado Pago → Pix → cadastrar chave). Cadastra e
-     tenta de novo.
-   - Compra de teste: faz como **outro comprador** (outro e-mail, sem estar
-     logado na conta do Mercado Pago que recebe), senão o Pix pode sumir.
+   - **QR do Pix não gerou?** Quase sempre é a conta: precisa de uma
+     **chave Pix cadastrada** na conta vendedora do Mercado Pago
+     (app do Mercado Pago → Pix → cadastrar chave). Cadastra e tenta de
+     novo pelo botão "Gerar o Pix de novo" na página do pedido.
+   - Compra de teste: faz como **outro comprador** (outro e-mail/banco,
+     sem pagar pra si mesmo da conta que recebe).
 
 ## Pra não dormir
 
