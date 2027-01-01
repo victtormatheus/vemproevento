@@ -83,14 +83,14 @@ CREATE TABLE IF NOT EXISTS accounts (id SERIAL PRIMARY KEY, name TEXT, email TEX
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS events (id SERIAL PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
 CREATE TABLE IF NOT EXISTS ticket_types (id SERIAL PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER);
-CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
+CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
 CREATE TABLE IF NOT EXISTS tickets (id SERIAL PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
 ` : `
 CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS ticket_types (id INTEGER PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER);
-CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
 `;
 
@@ -103,6 +103,13 @@ async function initDb() {
       ? `ALTER TABLE orders ADD COLUMN IF NOT EXISTS ${col} TEXT DEFAULT ''`
       : `ALTER TABLE orders ADD COLUMN ${col} TEXT DEFAULT ''`); } catch {}
   }
+  // Coluna do reenvio de e-mail: pedido confirmado com email_sent=0 é
+  // (re)enviado na subida do servidor e a cada 10 min. Bancos antigos
+  // ganham a coluna aqui; pedidos já confirmados ficam 0 e recebem o
+  // e-mail no primeiro reenvio (cobre quem pagou e não recebeu).
+  try { await db.exec(pool
+    ? 'ALTER TABLE orders ADD COLUMN IF NOT EXISTS email_sent INTEGER DEFAULT 0'
+    : 'ALTER TABLE orders ADD COLUMN email_sent INTEGER DEFAULT 0'); } catch {}
   // Evento de teste R$ 1,00 (só cria uma vez).
   // Era R$ 0,50, mas nesse valor o Checkout Pro abriu SEM a opção Pix
   // (só saldo/cartões/Google Pay) — R$ 1,00 é o menor valor seguro pro Pix aparecer.
@@ -185,20 +192,391 @@ ${user ? `<a href="/organizar">Organizar</a><a href="/sair">Sair (${esc(user.nam
 </header><main>${body}</main></body></html>`;
 }
 
-async function sendTicketEmail(order, tickets) {
-  if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS) return 'sem-smtp';
+// ---- E-mail do ingresso (SMTP, ex.: Brevo) ----
+// Render free bloqueia saída SMTP nas portas 25/465/587 ("Connection
+// timeout" no smtp-relay.brevo.com:587). O Brevo oferece a porta 2525
+// justamente pra redes que bloqueiam a 587, com a MESMA chave SMTP
+// (a API HTTP do Brevo exigiria outra chave, xkeysib — não é o caso).
+// Estratégia: tenta a porta configurada (SMTP_PORT, padrão 587); se der
+// timeout/erro de conexão e o host for o Brevo, tenta 2525 na hora.
+// Se SMTP_PORT já vier 2525, usa direto. A porta que funcionou fica
+// memorizada: os próximos e-mails já vão direto nela, sem esperar o
+// timeout de novo (só o 1º e-mail após cada deploy pode demorar ~10s).
+const SMTP_TIMEOUT_MS = Number(process.env.SMTP_TIMEOUT_MS) || 10000;
+let workingSmtpPort = null; // porta que já enviou com sucesso neste processo
+
+function smtpPortsToTry(env = process.env) {
+  const configured = Number(env.SMTP_PORT) || 587;
+  const isBrevo = /brevo\.com$/i.test(String(env.SMTP_HOST || '').trim());
+  const ports = (isBrevo && configured !== 2525) ? [configured, 2525] : [configured];
+  // Porta que já funcionou vai primeiro (evita repetir o timeout da 587).
+  if (workingSmtpPort && ports.includes(workingSmtpPort))
+    return [workingSmtpPort, ...ports.filter(p => p !== workingSmtpPort)];
+  return ports;
+}
+
+// Só vale tentar outra porta se o problema foi conexão/timeout.
+// Erro de senha/remetente (EAUTH, 535...) falharia igual em qualquer porta.
+function isSmtpConnectionError(e) {
+  const codes = ['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN'];
+  return codes.includes(e?.code) || /timeout|timed out|connection/i.test(String(e?.message || ''));
+}
+
+async function sendMailWithFallback(mail, opts = {}) {
+  const env = opts.env || process.env;
+  const createTransport = opts.createTransport || (cfg => require('nodemailer').createTransport(cfg));
+  const ports = opts.ports || smtpPortsToTry(env);
+  let lastError = null;
+  for (let i = 0; i < ports.length; i++) {
+    const port = ports[i];
+    const transport = createTransport({
+      host: env.SMTP_HOST, port, secure: port === 465,
+      auth: { user: env.SMTP_USER, pass: env.SMTP_PASS },
+      connectionTimeout: SMTP_TIMEOUT_MS, greetingTimeout: SMTP_TIMEOUT_MS, socketTimeout: SMTP_TIMEOUT_MS,
+    });
+    try {
+      const info = await transport.sendMail(mail);
+      workingSmtpPort = port;
+      console.log(`email enviado via ${env.SMTP_HOST}:${port} pra ${mail.to}`);
+      return { info, port };
+    } catch (e) {
+      lastError = e;
+      const next = ports[i + 1];
+      console.error(`email falhou via ${env.SMTP_HOST}:${port}: [${e.code || 'sem-código'}] ${e.message}`
+        + (next && isSmtpConnectionError(e) ? ` — tentando porta ${next}...` : ''));
+      if (!next || !isSmtpConnectionError(e)) break;
+    } finally { try { transport.close?.(); } catch {} }
+  }
+  throw lastError;
+}
+
+// Logo do VemProEvento (logo-final.jpg reduzida pra 320px) embutida no
+// código: vai anexada inline (cid) no e-mail, sem depender de arquivo
+// externo no servidor. Gmail NÃO mostra imagem data: — por isso logo e
+// QR Code vão como anexo inline cid, que abre no Gmail e no celular.
+const LOGO_JPEG_BASE64 =
+  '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' +
+  '4OQcHcI1HNHJGaVpBJU7MRdgrT9TWcU67UZid6Jabe+MyY276YhrW58+UPPwXru0bdYNQ9rLRNhjcJGWSKOaoH5ry505B/ZbH9V3' +
+  'eqO0Pwp4faWfZOF1spa+p9YwRUlI6Cjjefy5HOAc89NgCTjGQtbOHOr4hxPrNYauuzjVVDJpZKh7HOMk0mAdmg42Jx4ADC0Nf3s8' +
+  'GXLGLvldLxujJp4qeaLlsrM09rPVtZTaLtNJQXKopaipuJe50Mzo3FjIzkZBBxl4WtTdVanByNTXgf8AuMv/ABLYaTifw6qy3065' +
+  '0lRynLe/oXycvnjLDhMcQ+FPQ1Vp32/7KP8AdryfCddm0OmWGejlJ770/H4HZ1Gnx5cjksqXx/2YR4P3uS1cWtO3meV0j/tJgmke' +
+  '4kuEhLHEk9T65WzvGTTEWuNXaI9JZzUdDV1D67/UhrH8p/WcwN/aWpurrrBW61uV3twYyB9a6amDGBgDQ71MAYxsAtja7jLouO0v' +
+  'q4bz6RVth7wUzYJA58nLnkyW4G+2crd7Q4tX3+DVabG+Zxa2V1a8fmzDo1icZwnJVZ1vaf1y296nsXDymlApG1kE9y5ehc5wEcZ9' +
+  'zWkuI83DyWYeK+t9P6Z0i6s1DZ3Xa2PqGU7qVkEcoyclpLX+rgcv1wtErnc6643iou9XO59bPOZ3yZ35yc5Hw8PgtidO8XtHan01' +
+  '9naydDT1EkYZVw1ULnwTkfltIBxkjODgg9PNa3FODZNLh03JBzjC+bl626ba8fxBp80Mkp20m+l9D6qftD8PrJzzaZ4cywVj28mW' +
+  'QU9Nze4uYC7Huwuq4LaxvGv+PVXrO8sia6itckdPBFnu6djnBjWNzudnPJJ3JJKbNY8GdISGusVBSVNaB6oo6Zz3/ASSbNHvBXkO' +
+  'A2rdL6YmvtZda8W99XJGynidG95EYLnYy1p6EgfJN4Iy0efJg081JpJOVuTt70vRAku+gpzTXp0Pt7YV+N34k0NKx33dBbI2cvk9' +
+  '7nPP4Fqy52UaqLT/AAdhqHgNNVWVFa8nxa0hg/CMrWDirfKfUXEG73ekl76lmlAgfgjmY1oaDg7joss27iLpOzcImWSjvLJLlFaH' +
+  'QMhbDICZnsORktx7TjvnwWfiek1H/CdNpccW23G6T223v4snBLG9ROcmq3orskzuruJeqNVzf5w07/WP5883MfwaV5XtZXh134v1' +
+  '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';
+
+const fmtEventDate = (date, time) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(date || ''));
+  if (!m) return [date, time].filter(Boolean).join(' às ');
+  const d = new Date(+m[1], +m[2] - 1, +m[3]);
+  const txt = d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  return txt.charAt(0).toUpperCase() + txt.slice(1) + (time ? ` às ${time}` : '');
+};
+
+// E-mail do ingresso com identidade VemProEvento: logo inline (cid),
+// cabeçalho nas cores da marca (roxo/rosa/laranja), evento, data, local,
+// QR Code grande (cid) e código de entrada. Layout em tabela + estilo
+// inline pra abrir bonito no Gmail e no celular.
+async function buildTicketEmail(order, ev, tickets, env = process.env) {
+  const attachments = [{
+    filename: 'vemproevento.jpg', cid: 'logo@vemproevento',
+    content: Buffer.from(LOGO_JPEG_BASE64, 'base64'), contentType: 'image/jpeg',
+  }];
+  const ticketBoxes = [];
+  for (const tk of tickets) {
+    const cid = `qr-${tk.code.toLowerCase()}@vemproevento`;
+    attachments.push({
+      filename: `ingresso-${tk.code}.png`, cid,
+      content: await QRCode.toBuffer(tk.code, { width: 560, margin: 2 }),
+      contentType: 'image/png',
+    });
+    ticketBoxes.push(`
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:18px 0;border:2px dashed #db2777;border-radius:16px;background:#fdf7ff">
+            <tr><td align="center" style="padding:22px 16px">
+              <div style="font-size:13px;letter-spacing:2px;color:#db2777;font-weight:700;text-transform:uppercase">${esc(tk.ticket_type_name)}</div>
+              <img src="cid:${cid}" width="260" height="260" alt="QR Code de entrada ${esc(tk.code)}" style="display:block;margin:14px auto;border-radius:12px">
+              <div style="font-family:'Courier New',monospace;font-size:24px;font-weight:700;letter-spacing:3px;color:#1c1530">${esc(tk.code)}</div>
+              <div style="font-size:13px;color:#666;margin-top:4px">Mostra esse QR Code na entrada</div>
+            </td></tr>
+          </table>`);
+  }
+  const when = fmtEventDate(ev.date, ev.time);
+  const where = [ev.venue, ev.city].filter(Boolean).join(' · ');
+  const html = `<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Teu ingresso — ${esc(ev.title)}</title></head>
+<body style="margin:0;padding:0;background:#f3efff;font-family:Arial,Helvetica,sans-serif">
+<div style="display:none;max-height:0;overflow:hidden">Teu ingresso pro ${esc(ev.title)} chegou! Mostra o QR Code na entrada. 🎟️</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3efff;padding:24px 12px">
+<tr><td align="center">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:20px;overflow:hidden">
+  <tr><td align="center" style="background:#6d28d9;background:linear-gradient(135deg,#6d28d9 0%,#db2777 60%,#f59e0b 100%);padding:28px 20px 22px">
+    <img src="cid:logo@vemproevento" width="150" height="150" alt="VemProEvento — Ingressos Online" style="display:block;margin:0 auto;border-radius:18px">
+    <div style="color:#ffffff;font-size:30px;font-weight:800;margin-top:14px">VemProEvento</div>
+    <div style="color:#ffe9f4;font-size:15px;margin-top:2px">Ingressos online 🎟️ Teu ingresso chegou!</div>
+  </td></tr>
+  <tr><td style="padding:26px 28px 8px;color:#1c1530">
+    <p style="margin:0 0 6px;font-size:16px">Oi, <b>${esc(order.buyer_name)}</b>! 👋</p>
+    <p style="margin:0;font-size:16px;line-height:1.5">Compra confirmada. Guarda esse e-mail: é ele que te coloca pra dentro do evento.</p>
+    <h1 style="margin:20px 0 10px;font-size:26px;line-height:1.25;color:#6d28d9">${esc(ev.title)}</h1>
+    <p style="margin:0 0 4px;font-size:16px">📅 <b>${esc(when)}</b></p>
+    ${where ? `<p style="margin:0;font-size:16px">📍 ${esc(where)}</p>` : ''}
+    ${ticketBoxes.join('')}
+    <p style="margin:6px 0;font-size:14px;line-height:1.55;color:#444">⚠️ Não compartilha o QR Code com ninguém: quem mostrar ele primeiro entra no teu lugar. Se o QR não abrir, fala o código de entrada na portaria.</p>
+    <p style="margin:14px 0 0;font-size:13px;color:#888">Pedido ${esc(order.code)} · Total ${money(order.total)}</p>
+  </td></tr>
+  <tr><td align="center" style="background:#1c1530;padding:18px 20px">
+    <div style="color:#ffffff;font-size:15px;font-weight:700">🎟️ VemProEvento</div>
+    <div style="color:#c9b8f5;font-size:12px;margin-top:3px">Ingressos online · Planaltina-DF e região<br>E-mail automático da tua compra — não precisa responder.</div>
+  </td></tr>
+</table>
+</td></tr></table>
+</body></html>`;
+  const text = [
+    `VemProEvento — Teu ingresso chegou!`, ``,
+    `Oi, ${order.buyer_name}! Compra confirmada.`, ``,
+    ev.title, when, where, ``,
+    ...tickets.map(tk => `${tk.ticket_type_name} — código de entrada: ${tk.code}`),
+    ``, `Mostra o QR Code (na versão bonita desse e-mail) ou fala o código na entrada.`,
+    `Não compartilha o código: quem usar primeiro entra no teu lugar.`,
+    ``, `Pedido ${order.code} · Total ${money(order.total)}`,
+    `VemProEvento · Ingressos online · Planaltina-DF e região`,
+  ].join('\n');
+  return {
+    from: { name: 'VemProEvento', address: env.SMTP_FROM || env.SMTP_USER },
+    to: order.buyer_email,
+    subject: `🎟️ Teu ingresso — ${ev.title}`,
+    text, html, attachments,
+  };
+}
+
+const emailSending = new Set(); // pedidos com envio em andamento (anti-duplicado)
+async function sendTicketEmail(order, tickets, opts = {}) {
+  const env = opts.env || process.env;
+  if (!env.SMTP_HOST || !env.SMTP_USER || !env.SMTP_PASS) return 'sem-smtp';
+  if (Number(order.email_sent) === 1) return 'ja-enviado';
+  if (emailSending.has(order.id)) return 'enviando';
+  emailSending.add(order.id);
   try {
-    const nodemailer = require('nodemailer');
-    const t = nodemailer.createTransport({ host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT || 587), secure: Number(process.env.SMTP_PORT) === 465, auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } });
     const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(order.event_id);
-    const parts = [];
-    for (const tk of tickets) {
-      const qr = await QRCode.toDataURL(tk.code);
-      parts.push(`<p><b>${esc(tk.ticket_type_name)}</b> — código <b>${esc(tk.code)}</b><br><img src="${qr}" width="220"></p>`);
-    }
-    await t.sendMail({ from: process.env.SMTP_FROM || process.env.SMTP_USER, to: order.buyer_email, subject: `Teu ingresso — ${ev.title}`, html: `<h2>${esc(ev.title)}</h2><p>${esc(ev.date)} ${esc(ev.time)} · ${esc(ev.venue)} · ${esc(ev.city)}</p>${parts.join('')}<p>Mostra o QR Code na entrada. Pedido ${esc(order.code)}.</p>` });
+    await sendMailWithFallback(await buildTicketEmail(order, ev, tickets, env), opts);
+    await db.prepare('UPDATE orders SET email_sent=1 WHERE id=?').run(order.id);
+    order.email_sent = 1;
     return 'enviado';
-  } catch (e) { console.error('email falhou', e.message); return 'falhou'; }
+  } catch (e) { console.error(`email do pedido ${order.code} NÃO enviado: [${e.code || 'sem-código'}] ${e.message}`); return 'falhou'; }
+  finally { emailSending.delete(order.id); }
+}
+
+// Reenvio automático: pedidos confirmados sem e-mail enviado recebem o
+// ingresso com QR. Roda ao subir o servidor e a cada 10 min — cobre quem
+// pagou enquanto o SMTP estava fora (ex.: porta 587 bloqueada no Render)
+// e qualquer falha passageira. Falhou de novo? Fica email_sent=0 e a
+// próxima rodada tenta outra vez. Sem SMTP configurado, não faz nada.
+let resendingEmails = false;
+async function resendPendingEmails(opts = {}) {
+  const env = opts.env || process.env;
+  if (!env.SMTP_HOST || !env.SMTP_USER || !env.SMTP_PASS) return { checked: 0, sent: 0, failed: 0, skipped: 'sem-smtp' };
+  if (resendingEmails) return { checked: 0, sent: 0, failed: 0, skipped: 'ja-rodando' };
+  resendingEmails = true;
+  const result = { checked: 0, sent: 0, failed: 0 };
+  try {
+    const pending = await db.prepare(
+      "SELECT * FROM orders WHERE status='confirmado' AND (email_sent IS NULL OR email_sent=0) ORDER BY id ASC LIMIT 50").all();
+    result.checked = pending.length;
+    if (pending.length) console.log(`reenvio de e-mail: ${pending.length} pedido(s) confirmado(s) sem e-mail`);
+    for (const order of pending) {
+      const tickets = await db.prepare('SELECT * FROM tickets WHERE order_id=?').all(order.id);
+      if (!tickets.length) { console.error(`reenvio: pedido ${order.code} confirmado sem ingresso — pulando`); result.failed++; continue; }
+      const r = await sendTicketEmail(order, tickets, opts);
+      if (r === 'enviado') result.sent++;
+      else if (r === 'falhou') result.failed++;
+    }
+    if (pending.length) console.log(`reenvio de e-mail: ${result.sent} enviado(s), ${result.failed} falha(s)`);
+  } catch (e) { console.error('reenvio de e-mail falhou:', e.message); }
+  finally { resendingEmails = false; }
+  return result;
 }
 
 async function confirmOrder(order) {
@@ -727,6 +1105,10 @@ if (require.main === module) {
   server.listen(PORT, () => console.log('VemProEvento no ar na porta ' + PORT
     + (pool ? ' (Postgres externo)' : ' (SQLite local)')
     + (MP_TOKEN ? ' (Mercado Pago conectado)' : ' (SEM MP_ACCESS_TOKEN)')));
+  // E-mail de quem já pagou e não recebeu: tenta ao subir e a cada 10 min.
+  resendPendingEmails().catch(e => console.error('reenvio de e-mail:', e.message));
+  setInterval(() => resendPendingEmails().catch(e => console.error('reenvio de e-mail:', e.message)),
+    Number(process.env.EMAIL_RESEND_INTERVAL_MS) || 10 * 60 * 1000).unref();
 })();
 }
-module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb };
+module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail };
