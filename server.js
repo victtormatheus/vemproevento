@@ -204,7 +204,10 @@ async function confirmOrder(order) {
 //   NENHUM dos dois entra em excluded_payment_types (só 'ticket'=boleto e 'atm').
 // - binary_mode:false é obrigatório: com true o Mercado Pago só aceita
 //   aprovação instantânea e esconde Pix/boleto (que nascem pendentes).
-// - default_payment_method_id:'pix' abre o checkout já sugerindo o Pix.
+// - SEM default_payment_method_id: forçar 'pix' quebrou a compra real
+//   ('invalid default_payment_method_id. The default payment method is
+//   excluded') quando o Pix está excluído pra conta/preferência. O comprador
+//   escolhe Pix ou cartão na tela do Mercado Pago.
 // Atenção (conta, não código): o Pix só aparece se a conta vendedora do
 // Mercado Pago tiver uma CHAVE PIX cadastrada; e compra de teste deve ser
 // feita como outro comprador (não logado na conta que recebe).
@@ -217,7 +220,6 @@ function buildPreferencePayload(order, ev, items, baseUrl) {
     payment_methods: {
       excluded_payment_types: [{ id: 'ticket' }, { id: 'atm' }], // boleto e caixa eletrônico fora; Pix (bank_transfer) e cartão liberados
       excluded_payment_methods: [],
-      default_payment_method_id: 'pix',
       installments: 12,
       default_installments: 1,
     },
@@ -227,16 +229,29 @@ function buildPreferencePayload(order, ev, items, baseUrl) {
   };
 }
 
-async function mpCreatePreference(order, ev, items, baseUrl) {
+async function mpPostPreference(payload) {
   const res = await fetch('https://api.mercadopago.com/checkout/preferences', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + MP_TOKEN, 'Content-Type': 'application/json' },
-    body: JSON.stringify(buildPreferencePayload(order, ev, items, baseUrl)),
+    body: JSON.stringify(payload),
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error('Mercado Pago: ' + (data.message || res.status));
-  await db.prepare('UPDATE orders SET mp_preference_id=? WHERE id=?').run(data.id, order.id);
-  return data.init_point;
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+async function mpCreatePreference(order, ev, items, baseUrl) {
+  const payload = buildPreferencePayload(order, ev, items, baseUrl);
+  let r = await mpPostPreference(payload);
+  if (!r.ok) {
+    // Fallback automático: segunda tentativa com payment_methods mínimo
+    // (só boleto/caixa fora, sem nenhum padrão forçado), pra compra não
+    // quebrar por configuração de método de pagamento da conta.
+    const retry = { ...payload, payment_methods: { excluded_payment_types: [{ id: 'ticket' }, { id: 'atm' }], installments: 12 } };
+    r = await mpPostPreference(retry);
+  }
+  if (!r.ok) throw new Error('Mercado Pago: ' + (r.data.message || r.status));
+  await db.prepare('UPDATE orders SET mp_preference_id=? WHERE id=?').run(r.data.id, order.id);
+  return r.data.init_point;
 }
 
 async function mpCheckPayment(order) {
