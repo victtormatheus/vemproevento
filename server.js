@@ -143,20 +143,45 @@ async function initDb() {
 CREATE TABLE IF NOT EXISTS payouts (id SERIAL PRIMARY KEY, event_id INTEGER UNIQUE, organizer_id INTEGER, amount REAL DEFAULT 0, gross REAL DEFAULT 0, fee REAL DEFAULT 0, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', status TEXT DEFAULT 'pendente', mp_payout_id TEXT DEFAULT '', mp_external_reference TEXT DEFAULT '', error TEXT DEFAULT '', attempts INTEGER DEFAULT 0, email_sent INTEGER DEFAULT 0, warn_email_sent INTEGER DEFAULT 0, owner_alert_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')), paid_at TEXT DEFAULT '');`
   : `
 CREATE TABLE IF NOT EXISTS payouts (id INTEGER PRIMARY KEY, event_id INTEGER UNIQUE, organizer_id INTEGER, amount REAL DEFAULT 0, gross REAL DEFAULT 0, fee REAL DEFAULT 0, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', status TEXT DEFAULT 'pendente', mp_payout_id TEXT DEFAULT '', mp_external_reference TEXT DEFAULT '', error TEXT DEFAULT '', attempts INTEGER DEFAULT 0, email_sent INTEGER DEFAULT 0, warn_email_sent INTEGER DEFAULT 0, owner_alert_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP, paid_at TEXT DEFAULT '');`);
-  // Evento de teste R$ 1,00 (só cria uma vez).
-  // Era R$ 0,50, mas nesse valor o Checkout Pro abriu SEM a opção Pix
-  // (só saldo/cartões/Google Pay) — R$ 1,00 é o menor valor seguro pro Pix aparecer.
-  const existing = await await db.prepare("SELECT id FROM events WHERE LOWER(title) LIKE 'evento de teste%'").get();
-  if (existing) {
-    // Banco que já tinha o teste de R$ 0,50: sobe o preço e o título pra R$ 1,00.
-    await await db.prepare("UPDATE ticket_types SET price=? WHERE event_id=? AND price>0 AND price<?").run(MP_MIN_PAID, existing.id, MP_MIN_PAID);
-    await await db.prepare("UPDATE events SET title='Evento de teste — compra de R$ 1,00' WHERE id=?").run(existing.id);
-  } else {
-    const d = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
-    const ev = await await db.prepare("INSERT INTO events (owner_id,title,description,date,time,city,venue) VALUES (NULL,?,?,?,?,?,?)")
-      .run('Evento de teste — compra de R$ 1,00', 'Evento só pra testar a compra no Pix/cartão. Não é um evento de verdade.', d, '19:00', 'Planaltina-DF', 'Local de teste');
-    await await db.prepare('INSERT INTO ticket_types (event_id,name,price,qty) VALUES (?,?,?,?)').run(ev.lastInsertRowid, 'Ingresso de teste', MP_MIN_PAID, 100);
+  // Sem seed de evento de teste: o "Evento de teste — compra de R$ 1,00"
+  // que subia sozinho ficava órfão (sem organizador), aparecia na
+  // vitrine e não dava pra excluir pela interface. Não cria mais — e
+  // apaga os órfãos de teste que já existam no banco (produção inclusa).
+  await cleanupOrphanTestEvents();
+}
+
+// Apaga um evento e tudo que depende dele (ingressos, pedidos, tipos de
+// ingresso e repasse), numa transação só. Quem chama confere antes se
+// pode (pedido confirmado bloqueia, pra não sumir com ingresso de
+// comprador).
+async function deleteEventCascade(tx, eventId) {
+  await tx.prepare('DELETE FROM tickets WHERE order_id IN (SELECT id FROM orders WHERE event_id=?)').run(eventId);
+  await tx.prepare('DELETE FROM orders WHERE event_id=?').run(eventId);
+  await tx.prepare('DELETE FROM ticket_types WHERE event_id=?').run(eventId);
+  await tx.prepare('DELETE FROM payouts WHERE event_id=?').run(eventId);
+  await tx.prepare('DELETE FROM events WHERE id=?').run(eventId);
+}
+
+// Limpeza na subida: eventos órfãos de teste (sem organizador e título
+// de teste, criados pelo seed antigo) são apagados sozinhos. Se algum
+// tiver pedido confirmado, fica (mesma trava da exclusão manual) e o
+// log avisa — ingresso de comprador não some sem o dono decidir.
+async function cleanupOrphanTestEvents() {
+  const orphans = await db.prepare(
+    "SELECT id, title FROM events WHERE owner_id IS NULL AND LOWER(title) LIKE 'evento de teste%'").all();
+  let removed = 0;
+  for (const ev of orphans) {
+    const sold = Number((await db.prepare(
+      "SELECT COUNT(*) c FROM orders WHERE event_id=? AND status='confirmado'").get(ev.id)).c);
+    if (sold > 0) {
+      console.log(`limpeza: evento de teste órfão "${ev.title}" (id ${ev.id}) mantido — tem ${sold} pedido(s) confirmado(s)`);
+      continue;
+    }
+    await db.transaction(tx => deleteEventCascade(tx, ev.id));
+    removed++;
   }
+  if (removed) console.log(`limpeza: ${removed} evento(s) de teste órfão(s) apagado(s)`);
+  return removed;
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2250,12 +2275,7 @@ const server = http.createServer(async (req, res) => {
       if (!ev) return send(layout('Não achei', '<p>Evento não encontrado ou não é teu.</p>', user), 404);
       const sold = Number((await db.prepare("SELECT COUNT(*) c FROM orders WHERE event_id=? AND status='confirmado'").get(ev.id)).c);
       if (sold > 0) return send(layout('Não excluiu', `<p class="err">Esse evento já tem ${sold} pedido(s) confirmado(s) — não dá pra excluir pra não sumir com ingresso de comprador.</p><p><a href="/organizar">Voltar</a></p>`, user));
-      await db.transaction(async tx => {
-        await tx.prepare('DELETE FROM tickets WHERE order_id IN (SELECT id FROM orders WHERE event_id=?)').run(ev.id);
-        await tx.prepare('DELETE FROM orders WHERE event_id=?').run(ev.id);
-        await tx.prepare('DELETE FROM ticket_types WHERE event_id=?').run(ev.id);
-        await tx.prepare('DELETE FROM events WHERE id=? AND owner_id=?').run(ev.id, user.id);
-      });
+      await db.transaction(tx => deleteEventCascade(tx, ev.id));
       return redirect('/organizar');
     }
 
@@ -2332,6 +2352,22 @@ const server = http.createServer(async (req, res) => {
       return redirect('/admin?pago=' + (r.alreadyPaid ? 'ja' : 'ok'));
     }
 
+    // Excluir qualquer evento (só o dono do site) — inclusive órfão de
+    // teste sem organizador, que o painel Organizar não alcança. Mesma
+    // trava da exclusão do organizador: pedido confirmado bloqueia.
+    const adminDelMatch = url.pathname.match(/^\/admin\/excluir-evento\/(\d+)$/);
+    if (adminDelMatch && req.method === 'POST') {
+      if (!isSiteOwner(user)) return send(layout('Não achei', '<p>Página não encontrada.</p>', user), 404);
+      await parseBody(req);
+      const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(adminDelMatch[1]);
+      if (!ev) return redirect('/admin?erro=' + encodeURIComponent('Evento não encontrado (talvez já foi excluído).'));
+      const sold = Number((await db.prepare("SELECT COUNT(*) c FROM orders WHERE event_id=? AND status='confirmado'").get(ev.id)).c);
+      if (sold > 0) return redirect('/admin?erro=' + encodeURIComponent(
+        `Não excluiu "${ev.title}": já tem ${sold} pedido(s) confirmado(s) — não dá pra excluir pra não sumir com ingresso de comprador.`));
+      await db.transaction(tx => deleteEventCascade(tx, ev.id));
+      return redirect('/admin?excluido=' + encodeURIComponent(ev.title));
+    }
+
     if (url.pathname === '/admin' && req.method === 'GET') {
       if (!isSiteOwner(user)) return send(layout('Não achei', '<p>Página não encontrada.</p>', user), 404);
       const events = await db.prepare(`SELECT e.id, e.title, e.date, e.time, e.city, e.owner_id,
@@ -2378,6 +2414,7 @@ const server = http.createServer(async (req, res) => {
         ? '<p class="ok">✅ Repasse marcado como pago! Registrado com a data de hoje e o organizador foi avisado por e-mail.</p>'
         : url.searchParams.get('pago') === 'ja'
         ? '<p class="ok">Esse repasse já estava marcado como pago — nada foi duplicado.</p>'
+        : url.searchParams.get('excluido') ? `<p class="ok">🗑️ Evento "${esc(url.searchParams.get('excluido'))}" excluído.</p>`
         : url.searchParams.get('erro') ? `<p class="err">${esc(url.searchParams.get('erro'))}</p>` : '';
       return send(layout('Admin', `<h1>👑 Área do dono</h1>
         <p class="muted">Tudo do VemProEvento num lugar só: vendas, tua taxa e quem tu tem que pagar.</p>
@@ -2409,6 +2446,8 @@ const server = http.createServer(async (req, res) => {
           Ingressos vendidos: <b>${e.sold}</b> · Vendido: <b>${money(e.gross)}</b> · Tua taxa: <b>${money(e.fees)}</b> · Repasse (90%): <b>${money(e.amount)}</b><br>
           Repasse: ${payoutLabel(e)}${e.due && e.payout_status !== 'pago' && e.amount > 0 && e.owner_id ? ` · dia ${fmtDateBR(e.due)}` : ''}
           <br><a href="/evento/${e.id}">Ver página do evento</a>
+          <form method="post" action="/admin/excluir-evento/${e.id}" style="margin-top:10px"
+            onsubmit="return confirm('Excluir o evento ${esc(e.title)}? Não tem volta. Se tiver pedido confirmado, o site bloqueia.')"><button class="btn-danger">Excluir evento</button></form>
         </div>`).join('') || '<p>Nenhum evento ainda.</p>'}
         <h2>🧾 Pedidos recentes</h2>
         ${recentOrders.map(o => `<div class="card">
@@ -2450,4 +2489,4 @@ if (require.main === module) {
     Number(process.env.PAYOUT_INTERVAL_MS) || 60 * 60 * 1000).unref();
 })();
 }
-module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundNoticeEmail, sendRefundNoticeEmail, requestRefund, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage, buildPasswordResetEmail, requestPasswordReset, resetPassword, forgotPage, resetPage, processPayouts, buildPayoutPayload, normalizePixKey, maskPixKey, payoutDueAt, signPayoutBody, buildPayoutPaidEmail, ownerEmail, isSiteOwner, markPayoutPaidManually };
+module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundNoticeEmail, sendRefundNoticeEmail, requestRefund, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage, buildPasswordResetEmail, requestPasswordReset, resetPassword, forgotPage, resetPage, processPayouts, buildPayoutPayload, normalizePixKey, maskPixKey, payoutDueAt, signPayoutBody, buildPayoutPaidEmail, ownerEmail, isSiteOwner, markPayoutPaidManually, deleteEventCascade, cleanupOrphanTestEvents };
