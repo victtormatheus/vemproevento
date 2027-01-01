@@ -928,6 +928,87 @@ async function refundOrder(order, user, opts = {}) {
   return { ok: true, order: done, email };
 }
 
+
+// ---- Tela de entrada (primeira tela do site) ----
+// Pedido do dono: ao abrir o link, a pessoa vê logo/nome da empresa e
+// dois botões grandes, "Entrar" e "Criar conta". Só depois de logada ela
+// vê os eventos (vitrine), compra e organiza. Quem já tem sessão cai
+// direto na vitrine. Link direto de evento (/evento/:id) sem conta mostra
+// a entrada primeiro e, depois de entrar/criar conta, volta pro evento
+// (destino guardado no parâmetro ?next=, validado pra ser caminho interno).
+function safeNext(v) {
+  v = String(v || '').trim();
+  // Só caminho interno simples: sem //host, sem barra invertida, sem
+  // voltar pras telas de entrada/saída (evita loop e open-redirect).
+  if (!/^\/(?![/\\])/.test(v)) return '/';
+  if (/[\s<>"']/.test(v)) return '/';
+  const pathOnly = v.split(/[?#]/)[0];
+  if (['/entrar', '/criar-conta', '/sair', '/ping'].includes(pathOnly)) return '/';
+  return v;
+}
+// Destino depois do login a partir da rota que a pessoa tentou abrir.
+// Rota só-POST vira a página equivalente (comprar -> evento, etc.).
+function destFor(pathname) {
+  let m;
+  if ((m = pathname.match(/^\/comprar\/(\d+)$/))) return '/evento/' + m[1];
+  if ((m = pathname.match(/^\/pedido\/([\w-]+)\/novo-pix$/))) return '/pedido/' + m[1];
+  if (/^\/organizar\/(reembolsar|excluir)\//.test(pathname)) return '/organizar';
+  if (pathname === '/webhook/mercadopago') return '/';
+  return safeNext(pathname);
+}
+const brandShell = (title, inner) => `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)} — VemProEvento</title><style>
+*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;color:#1c1530;background:linear-gradient(135deg,#6d28d9,#db2777 60%,#f59e0b)}
+.card{background:#fff;border-radius:24px;padding:34px 28px;width:100%;max-width:420px;text-align:center;box-shadow:0 18px 50px rgba(0,0,0,.28)}
+.logo{width:140px;height:140px;object-fit:cover;border-radius:26px;display:block;margin:0 auto 14px}
+.logo-sm{width:92px;height:92px;border-radius:20px}
+h1{margin:0;font-size:34px;letter-spacing:-.5px}.tag{margin:6px 0 0;font-weight:700;color:#6d28d9}
+.sub{color:#555;margin:14px 0 22px;line-height:1.45}
+.btn{display:block;width:100%;padding:16px;border-radius:999px;font-size:18px;font-weight:800;text-decoration:none;margin:10px 0;border:2px solid #6d28d9}
+.btn-main{background:linear-gradient(90deg,#6d28d9,#db2777);border-color:transparent;color:#fff}
+.btn-alt{background:#fff;color:#6d28d9}
+form{text-align:left}label{font-weight:600}input{width:100%;padding:12px;border:1px solid #ccc;border-radius:10px;margin:5px 0 13px;font-size:16px}
+button.btn{cursor:pointer;font-family:inherit}
+.err{color:#b91c1c;font-weight:600}.muted{color:#666;font-size:14px}.foot{margin-top:18px;color:#777;font-size:13px;line-height:1.5}
+a{color:#6d28d9;font-weight:700}
+</style></head><body><div class="card">${inner}</div></body></html>`;
+const logoImg = cls => `<img class="logo ${cls || ''}" src="data:image/jpeg;base64,${LOGO_JPEG_BASE64}" alt="VemProEvento — Ingressos Online">`;
+function entryPage(next) {
+  const dest = safeNext(next);
+  const q = dest === '/' ? '' : '?next=' + encodeURIComponent(dest);
+  const hint = dest.startsWith('/evento/')
+    ? 'Entra ou cria tua conta e a gente te leva direto pro evento que tu queria. 🎟️'
+    : 'Entra ou cria tua conta pra ver os eventos e garantir teu ingresso.';
+  return brandShell('Bem-vindo', `
+    ${logoImg()}
+    <h1>VemProEvento</h1>
+    <p class="tag">Ingressos online 🎟️</p>
+    <p class="sub">${hint}</p>
+    <a class="btn btn-main" href="/entrar${q}">Entrar</a>
+    <a class="btn btn-alt" href="/criar-conta${q}">Criar conta</a>
+    <p class="foot">Pix ou cartão · QR Code no teu e-mail<br>Check-in pelo celular, sem fila de papel</p>`);
+}
+function authPage(kind, next, error) {
+  const dest = safeNext(next);
+  const q = dest === '/' ? '' : '?next=' + encodeURIComponent(dest);
+  const isLogin = kind === 'entrar';
+  return brandShell(isLogin ? 'Entrar' : 'Criar conta', `
+    ${logoImg('logo-sm')}
+    <h1 style="font-size:28px">${isLogin ? 'Entrar' : 'Criar conta'}</h1>
+    <p class="tag">VemProEvento 🎟️</p>
+    ${error ? `<p class="err">${esc(error)}</p>` : ''}
+    <form method="post" action="/${kind}${q}" style="margin-top:18px">
+      <input type="hidden" name="next" value="${esc(dest)}">
+      ${isLogin ? '' : '<label>Teu nome<input name="name" required autocomplete="name"></label>'}
+      <label>E-mail<input name="email" type="email" required autocomplete="email"></label>
+      <label>Senha<input name="password" type="password" required autocomplete="${isLogin ? 'current-password' : 'new-password'}"></label>
+      <button class="btn btn-main">${isLogin ? 'Entrar' : 'Criar conta'}</button>
+    </form>
+    <p class="muted">${isLogin
+      ? `Ainda não tem conta? <a href="/criar-conta${q}">Criar conta</a>`
+      : `Já tem conta? <a href="/entrar${q}">Entrar</a>`}</p>`);
+}
+
 function parseBody(req) {
   return new Promise(resolve => {
     let b = ''; req.on('data', c => { b += c; if (b.length > 4000000) req.destroy(); }); req.on('end', () => {
@@ -966,7 +1047,18 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200); return res.end('ok');
     }
 
+    // Sem conta, a primeira tela é a de entrada (logo + Entrar/Criar
+    // conta) — vitrine, evento, compra, pedidos e painel só logado.
+    // Ping (keep-alive) e webhook do Mercado Pago ficam de fora, acima.
+    if (!user && url.pathname !== '/entrar' && url.pathname !== '/criar-conta') {
+      const dest = url.pathname === '/' ? safeNext(url.searchParams.get('next')) : destFor(url.pathname);
+      if (req.method === 'GET') return send(entryPage(dest));
+      return redirect('/?next=' + encodeURIComponent(dest));
+    }
+
     if (url.pathname === '/') {
+      const dest = safeNext(url.searchParams.get('next'));
+      if (dest !== '/') return redirect(dest);
       const q = url.searchParams.get('q') || '';
       const events = await db.prepare('SELECT e.id, e.title, e.date, e.time, e.city, e.venue, e.category, e.cover, t.min_price FROM events e LEFT JOIN (SELECT event_id, MIN(price) AS min_price FROM ticket_types GROUP BY event_id) t ON t.event_id=e.id WHERE LOWER(e.title) LIKE LOWER(?) OR LOWER(e.city) LIKE LOWER(?) ORDER BY e.date').all('%'+q+'%', '%'+q+'%');
       return send(layout('Explorar', `<h1>Qual vai ser o próximo rolê?</h1>
@@ -985,8 +1077,8 @@ const server = http.createServer(async (req, res) => {
         <p>${esc(ev.description)}</p>
         <form method="post" action="/comprar/${ev.id}" class="card"><h3>Comprar ingresso</h3>
         ${types.map(t => `<label>${esc(t.name)} — ${t.price === 0 ? 'Grátis' : money(t.price)}<input type="number" name="qty_${t.id}" min="0" max="10" value="0"></label>`).join('')}
-        <label>Teu nome<input name="buyer_name" required></label>
-        <label>Teu e-mail (o ingresso vai pra ele)<input name="buyer_email" type="email" required></label>
+        <label>Teu nome<input name="buyer_name" required value="${esc(user?.name || '')}"></label>
+        <label>Teu e-mail (o ingresso vai pra ele)<input name="buyer_email" type="email" required value="${esc(user?.email || '')}"></label>
         <label>CPF (só se for pagar no Pix e o banco pedir)<input name="buyer_cpf" inputmode="numeric" placeholder="000.000.000-00"></label>
         <label class="payopt"><input type="radio" name="payment_method" value="pix" checked><b>Pix</b> — QR Code aqui na página, paga de qualquer banco</label>
         <label class="payopt"><input type="radio" name="payment_method" value="cartao"><b>Cartão</b> — continua na tela segura do Mercado Pago (dá pra parcelar)</label>
@@ -1132,32 +1224,32 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === '/criar-conta') {
+      if (user && req.method === 'GET') return redirect(safeNext(url.searchParams.get('next')));
       if (req.method === 'POST') {
         const f = await parseBody(req);
-        if (!f.name || !f.email || (f.password || '').length < 6) return send(layout('Criar conta', '<p class="err">Nome, e-mail e senha de pelo menos 6 caracteres.</p>', user));
-        if (await db.prepare('SELECT id FROM accounts WHERE email=?').get(f.email)) return send(layout('Criar conta', '<p class="err">Já tem conta com esse e-mail. Tenta entrar.</p>', user));
+        const dest = safeNext(f.next || url.searchParams.get('next'));
+        if (!f.name || !f.email || (f.password || '').length < 6) return send(authPage('criar-conta', dest, 'Nome, e-mail e senha de pelo menos 6 caracteres.'));
+        if (await db.prepare('SELECT id FROM accounts WHERE email=?').get(f.email)) return send(authPage('criar-conta', dest, 'Já tem conta com esse e-mail. Tenta entrar.'));
         const a = await db.prepare('INSERT INTO accounts (name,email,pass_hash) VALUES (?,?,?)').run(f.name, f.email, hashPass(f.password));
         const token = crypto.randomBytes(24).toString('hex');
         await db.prepare('INSERT INTO sessions VALUES (?,?)').run(token, a.lastInsertRowid);
-        res.writeHead(302, { Location: '/organizar', 'Set-Cookie': `sess=${token}; HttpOnly; Path=/; Max-Age=2592000` }); return res.end();
+        res.writeHead(302, { Location: dest, 'Set-Cookie': `sess=${token}; HttpOnly; Path=/; Max-Age=2592000` }); return res.end();
       }
-      return send(layout('Criar conta', `<h1>Criar conta de organizador</h1><form method="post" class="card">
-        <label>Nome<input name="name" required></label><label>E-mail<input name="email" type="email" required></label>
-        <label>Senha<input name="password" type="password" required></label><button>Criar conta</button></form>`, user));
+      return send(authPage('criar-conta', url.searchParams.get('next')));
     }
 
     if (url.pathname === '/entrar') {
+      if (user && req.method === 'GET') return redirect(safeNext(url.searchParams.get('next')));
       if (req.method === 'POST') {
         const f = await parseBody(req);
+        const dest = safeNext(f.next || url.searchParams.get('next'));
         const a = await db.prepare('SELECT * FROM accounts WHERE email=?').get(f.email || '');
-        if (!a || !checkPass(f.password || '', a.pass_hash)) return send(layout('Entrar', '<p class="err">E-mail ou senha errados. Confere e tenta de novo.</p>', user));
+        if (!a || !checkPass(f.password || '', a.pass_hash)) return send(authPage('entrar', dest, 'E-mail ou senha errados. Confere e tenta de novo.'));
         const token = crypto.randomBytes(24).toString('hex');
         await db.prepare('INSERT INTO sessions VALUES (?,?)').run(token, a.id);
-        res.writeHead(302, { Location: '/organizar', 'Set-Cookie': `sess=${token}; HttpOnly; Path=/; Max-Age=2592000` }); return res.end();
+        res.writeHead(302, { Location: dest, 'Set-Cookie': `sess=${token}; HttpOnly; Path=/; Max-Age=2592000` }); return res.end();
       }
-      return send(layout('Entrar', `<h1>Entrar</h1><form method="post" class="card">
-        <label>E-mail<input name="email" type="email" required></label><label>Senha<input name="password" type="password" required></label>
-        <button>Entrar</button></form>`, user));
+      return send(authPage('entrar', url.searchParams.get('next')));
     }
 
     if (url.pathname === '/sair') {
@@ -1351,4 +1443,4 @@ if (require.main === module) {
     Number(process.env.EMAIL_RESEND_INTERVAL_MS) || 10 * 60 * 1000).unref();
 })();
 }
-module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder };
+module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, safeNext, destFor, entryPage };
