@@ -1,0 +1,29 @@
+# VemProEvento no Render (plano grátis)
+services:
+  - type: web
+    name: vemproevento
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /ping
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: MP_ACCESS_TOKEN
+        sync: false # cole o Access Token do Mercado Pago no painel do Render (nunca no código)
+      - key: APP_URL
+        sync: false # ex.: https://vemproevento.onrender.com (preencher depois do 1º deploy)
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+# Banco: SQLite em arquivo (vemproevento.db). No plano grátis o disco é efêmero:
+# a cada deploy/reinício os dados podem zerar. Pra produção de verdade, migrar
+# pra Postgres (Render free expira em 30 dias; pago ~US$ 7/mês) — ver README.
