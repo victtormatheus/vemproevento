@@ -83,14 +83,14 @@ CREATE TABLE IF NOT EXISTS accounts (id SERIAL PRIMARY KEY, name TEXT, email TEX
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS events (id SERIAL PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
 CREATE TABLE IF NOT EXISTS ticket_types (id SERIAL PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER);
-CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, refunded_at TEXT DEFAULT '', mp_refund_id TEXT DEFAULT '', refund_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
+CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, refunded_at TEXT DEFAULT '', mp_refund_id TEXT DEFAULT '', refund_email_sent INTEGER DEFAULT 0, refund_requested_at TEXT DEFAULT '', refund_request_reason TEXT DEFAULT '', refund_request_status TEXT DEFAULT '', refund_decided_at TEXT DEFAULT '', refund_request_email_sent INTEGER DEFAULT 0, refund_refused_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
 CREATE TABLE IF NOT EXISTS tickets (id SERIAL PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
 ` : `
 CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS ticket_types (id INTEGER PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER);
-CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, refunded_at TEXT DEFAULT '', mp_refund_id TEXT DEFAULT '', refund_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, refunded_at TEXT DEFAULT '', mp_refund_id TEXT DEFAULT '', refund_email_sent INTEGER DEFAULT 0, refund_requested_at TEXT DEFAULT '', refund_request_reason TEXT DEFAULT '', refund_request_status TEXT DEFAULT '', refund_decided_at TEXT DEFAULT '', refund_request_email_sent INTEGER DEFAULT 0, refund_refused_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
 `;
 
@@ -115,7 +115,13 @@ async function initDb() {
   // (necessário pra reembolsar) já existia: Pix grava na geração do QR e
   // cartão grava na confirmação via polling/webhook.
   for (const [col, type] of [['mp_payment_id', "TEXT DEFAULT ''"], ['refunded_at', "TEXT DEFAULT ''"],
-                             ['mp_refund_id', "TEXT DEFAULT ''"], ['refund_email_sent', 'INTEGER DEFAULT 0']]) {
+                             ['mp_refund_id', "TEXT DEFAULT ''"], ['refund_email_sent', 'INTEGER DEFAULT 0'],
+                             // Pedido de reembolso pelo comprador: quando pediu, motivo,
+                             // situação (''/pendente/aprovado/recusado), quando o organizador
+                             // decidiu e marcas dos e-mails de aviso (organizador/recusa).
+                             ['refund_requested_at', "TEXT DEFAULT ''"], ['refund_request_reason', "TEXT DEFAULT ''"],
+                             ['refund_request_status', "TEXT DEFAULT ''"], ['refund_decided_at', "TEXT DEFAULT ''"],
+                             ['refund_request_email_sent', 'INTEGER DEFAULT 0'], ['refund_refused_email_sent', 'INTEGER DEFAULT 0']]) {
     try { await db.exec(pool
       ? `ALTER TABLE orders ADD COLUMN IF NOT EXISTS ${col} ${type}`
       : `ALTER TABLE orders ADD COLUMN ${col} ${type}`); } catch {}
@@ -640,6 +646,134 @@ async function sendRefundEmail(order, opts = {}) {
   finally { refundEmailSending.delete(order.id); }
 }
 
+// E-mails do pedido de reembolso (comprador pede, organizador decide):
+// mesmo padrão visual dos outros e-mails (logo inline cid, gradiente da
+// marca). Três avisos: organizador recebe o pedido; comprador recebe a
+// aprovação (é o e-mail de reembolso acima, ao aprovar) e a recusa.
+function buildBrandNoticeEmail({ to, subject, tagline, greetingName, introHtml, introText, order, ev, extraHtml = '', extraText = [], cta = null, env = process.env }) {
+  const when = fmtEventDate(ev.date, ev.time);
+  const where = [ev.venue, ev.city].filter(Boolean).join(' · ');
+  const html = `<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(subject)}</title></head>
+<body style="margin:0;padding:0;background:#f3efff;font-family:Arial,Helvetica,sans-serif">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3efff;padding:24px 12px">
+<tr><td align="center">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:20px;overflow:hidden">
+  <tr><td align="center" style="background:#6d28d9;background:linear-gradient(135deg,#6d28d9 0%,#db2777 60%,#f59e0b 100%);padding:28px 20px 22px">
+    <img src="cid:logo@vemproevento" width="150" height="150" alt="VemProEvento — Ingressos Online" style="display:block;margin:0 auto;border-radius:18px">
+    <div style="color:#ffffff;font-size:30px;font-weight:800;margin-top:14px">VemProEvento</div>
+    <div style="color:#ffe9f4;font-size:15px;margin-top:2px">Ingressos online 🎟️ ${esc(tagline)}</div>
+  </td></tr>
+  <tr><td style="padding:26px 28px 8px;color:#1c1530">
+    <p style="margin:0 0 6px;font-size:16px">Oi, <b>${esc(greetingName)}</b>! 👋</p>
+    <p style="margin:0;font-size:16px;line-height:1.5">${introHtml}</p>
+    <h1 style="margin:20px 0 10px;font-size:26px;line-height:1.25;color:#6d28d9">${esc(ev.title)}</h1>
+    <p style="margin:0 0 4px;font-size:16px">📅 <b>${esc(when)}</b></p>
+    ${where ? `<p style="margin:0;font-size:16px">📍 ${esc(where)}</p>` : ''}
+    ${extraHtml}
+    ${cta ? `<p style="margin:22px 0 4px"><a href="${esc(cta.url)}" style="display:inline-block;background:#6d28d9;color:#ffffff;text-decoration:none;font-weight:700;font-size:16px;padding:13px 26px;border-radius:999px">${esc(cta.label)}</a></p>` : ''}
+    <p style="margin:14px 0 0;font-size:13px;color:#888">Pedido ${esc(order.code)} · Total ${money(order.total)}</p>
+  </td></tr>
+  <tr><td align="center" style="background:#1c1530;padding:18px 20px">
+    <div style="color:#ffffff;font-size:15px;font-weight:700">🎟️ VemProEvento</div>
+    <div style="color:#c9b8f5;font-size:12px;margin-top:3px">Ingressos online · Planaltina-DF e região<br>E-mail automático — não precisa responder.</div>
+  </td></tr>
+</table>
+</td></tr></table>
+</body></html>`;
+  const text = [
+    `VemProEvento — ${tagline}`, ``,
+    `Oi, ${greetingName}! ${introText}`, ``,
+    ev.title, when, where, ``,
+    ...extraText,
+    ...(cta ? [``, `${cta.label}: ${cta.url}`] : []),
+    ``, `Pedido ${order.code} · Total ${money(order.total)}`,
+    `VemProEvento · Ingressos online · Planaltina-DF e região`,
+  ].join('\n');
+  return {
+    from: { name: 'VemProEvento', address: env.SMTP_FROM || env.SMTP_USER },
+    to, subject, text, html,
+    attachments: [{
+      filename: 'vemproevento.jpg', cid: 'logo@vemproevento',
+      content: Buffer.from(LOGO_JPEG_BASE64, 'base64'), contentType: 'image/jpeg',
+    }],
+  };
+}
+
+function buildRefundRequestEmail(order, ev, organizer, env = process.env, baseUrl = '') {
+  const reason = String(order.refund_request_reason || '').trim();
+  const panelUrl = (baseUrl || APP_URL || '') + '/organizar/pedidos/' + ev.id;
+  return buildBrandNoticeEmail({
+    to: organizer.email,
+    subject: `⚠️ Pedido de reembolso — ${ev.title}`,
+    tagline: 'Pedido de reembolso',
+    greetingName: organizer.name,
+    introHtml: `<b>${esc(order.buyer_name)}</b> (${esc(order.buyer_email)}) pediu o <b>reembolso</b> do pedido <b>${esc(order.code)}</b>, de <b>${money(order.total)}</b>. Nada foi devolvido ainda — quem decide é tu, no painel.`,
+    introText: `${order.buyer_name} (${order.buyer_email}) pediu o reembolso do pedido ${order.code}, de ${money(order.total)}. Nada foi devolvido ainda — quem decide é tu, no painel.`,
+    order, ev, env,
+    extraHtml: reason ? `<p style="margin:16px 0 0;font-size:15px;line-height:1.55">💬 Motivo do comprador: <i>“${esc(reason)}”</i></p>` : '',
+    extraText: reason ? [`Motivo do comprador: "${reason}"`] : [],
+    cta: { label: 'Ver pedido e decidir', url: panelUrl },
+  });
+}
+
+function buildRefundRefusedEmail(order, ev, env = process.env) {
+  return buildBrandNoticeEmail({
+    to: order.buyer_email,
+    subject: `Pedido de reembolso recusado — ${ev.title}`,
+    tagline: 'Pedido de reembolso recusado',
+    greetingName: order.buyer_name,
+    introHtml: 'O organizador analisou teu pedido de reembolso e <b>não aprovou</b> a devolução. Teu ingresso <b>continua válido</b> — o QR Code e o código de entrada seguem valendo normalmente.',
+    introText: 'O organizador analisou teu pedido de reembolso e não aprovou a devolução. Teu ingresso continua válido — o QR Code e o código de entrada seguem valendo normalmente.',
+    order, ev, env,
+  });
+}
+
+const refundNoticeSending = new Set();
+async function sendRefundRequestEmail(order, opts = {}) {
+  const env = opts.env || process.env;
+  if (!env.SMTP_HOST || !env.SMTP_USER || !env.SMTP_PASS) return 'sem-smtp';
+  if (Number(order.refund_request_email_sent) === 1) return 'ja-enviado';
+  const key = 'pedido-' + order.id;
+  if (refundNoticeSending.has(key)) return 'enviando';
+  refundNoticeSending.add(key);
+  try {
+    const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(order.event_id);
+    const organizer = ev?.owner_id
+      ? await db.prepare('SELECT * FROM accounts WHERE id=?').get(ev.owner_id) : null;
+    if (!organizer?.email) {
+      // Evento sem organizador (ex.: evento de teste): ninguém pra avisar.
+      // Marca como enviado pra não tentar pra sempre no reenvio.
+      await db.prepare('UPDATE orders SET refund_request_email_sent=1 WHERE id=?').run(order.id);
+      order.refund_request_email_sent = 1;
+      return 'sem-organizador';
+    }
+    await sendMailWithFallback(buildRefundRequestEmail(order, ev, organizer, env, opts.baseUrl || ''), opts);
+    await db.prepare('UPDATE orders SET refund_request_email_sent=1 WHERE id=?').run(order.id);
+    order.refund_request_email_sent = 1;
+    return 'enviado';
+  } catch (e) { console.error(`email de pedido de reembolso ${order.code} NÃO enviado: [${e.code || 'sem-código'}] ${e.message}`); return 'falhou'; }
+  finally { refundNoticeSending.delete(key); }
+}
+
+async function sendRefundRefusedEmail(order, opts = {}) {
+  const env = opts.env || process.env;
+  if (!env.SMTP_HOST || !env.SMTP_USER || !env.SMTP_PASS) return 'sem-smtp';
+  if (Number(order.refund_refused_email_sent) === 1) return 'ja-enviado';
+  const key = 'recusa-' + order.id;
+  if (refundNoticeSending.has(key)) return 'enviando';
+  refundNoticeSending.add(key);
+  try {
+    const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(order.event_id);
+    await sendMailWithFallback(buildRefundRefusedEmail(order, ev, env), opts);
+    await db.prepare('UPDATE orders SET refund_refused_email_sent=1 WHERE id=?').run(order.id);
+    order.refund_refused_email_sent = 1;
+    return 'enviado';
+  } catch (e) { console.error(`email de recusa de reembolso ${order.code} NÃO enviado: [${e.code || 'sem-código'}] ${e.message}`); return 'falhou'; }
+  finally { refundNoticeSending.delete(key); }
+}
+
 // Reenvio automático: pedidos confirmados sem e-mail enviado recebem o
 // ingresso com QR. Roda ao subir o servidor e a cada 10 min — cobre quem
 // pagou enquanto o SMTP estava fora (ex.: porta 587 bloqueada no Render)
@@ -658,7 +792,13 @@ async function resendPendingEmails(opts = {}) {
     // Reembolso cujo aviso não saiu (SMTP fora na hora) também reenvia.
     const pendingRefunds = await db.prepare(
       "SELECT * FROM orders WHERE status='reembolsado' AND (refund_email_sent IS NULL OR refund_email_sent=0) ORDER BY id ASC LIMIT 50").all();
-    result.checked = pending.length + pendingRefunds.length;
+    // Pedido de reembolso aguardando o organizador sem aviso, e recusa
+    // sem aviso ao comprador, também reenviam.
+    const pendingRequests = await db.prepare(
+      "SELECT * FROM orders WHERE refund_request_status='pendente' AND (refund_request_email_sent IS NULL OR refund_request_email_sent=0) ORDER BY id ASC LIMIT 50").all();
+    const pendingRefusals = await db.prepare(
+      "SELECT * FROM orders WHERE refund_request_status='recusado' AND (refund_refused_email_sent IS NULL OR refund_refused_email_sent=0) ORDER BY id ASC LIMIT 50").all();
+    result.checked = pending.length + pendingRefunds.length + pendingRequests.length + pendingRefusals.length;
     if (pending.length) console.log(`reenvio de e-mail: ${pending.length} pedido(s) confirmado(s) sem e-mail`);
     for (const order of pending) {
       const tickets = await db.prepare('SELECT * FROM tickets WHERE order_id=?').all(order.id);
@@ -670,6 +810,18 @@ async function resendPendingEmails(opts = {}) {
     if (pendingRefunds.length) console.log(`reenvio de e-mail: ${pendingRefunds.length} reembolso(s) sem aviso ao comprador`);
     for (const order of pendingRefunds) {
       const r = await sendRefundEmail(order, opts);
+      if (r === 'enviado') result.sent++;
+      else if (r === 'falhou') result.failed++;
+    }
+    if (pendingRequests.length) console.log(`reenvio de e-mail: ${pendingRequests.length} pedido(s) de reembolso sem aviso ao organizador`);
+    for (const order of pendingRequests) {
+      const r = await sendRefundRequestEmail(order, opts);
+      if (r === 'enviado') result.sent++;
+      else if (r === 'falhou') result.failed++;
+    }
+    if (pendingRefusals.length) console.log(`reenvio de e-mail: ${pendingRefusals.length} recusa(s) de reembolso sem aviso ao comprador`);
+    for (const order of pendingRefusals) {
+      const r = await sendRefundRefusedEmail(order, opts);
       if (r === 'enviado') result.sent++;
       else if (r === 'falhou') result.failed++;
     }
@@ -920,14 +1072,123 @@ async function refundOrder(order, user, opts = {}) {
   }
 
   const refundedAt = new Date().toISOString().slice(0, 19).replace('T', ' ');
-  await db.prepare("UPDATE orders SET status='reembolsado', refunded_at=?, mp_refund_id=? WHERE id=? AND status='confirmado'")
-    .run(refundedAt, refundId, fresh.id);
+  // Se havia pedido de reembolso do comprador aguardando, ele fica
+  // 'aprovado' (o organizador aprovou — ou reembolsou direto do painel).
+  await db.prepare(`UPDATE orders SET status='reembolsado', refunded_at=?, mp_refund_id=?,
+    refund_request_status=CASE WHEN refund_request_status='pendente' THEN 'aprovado' ELSE refund_request_status END,
+    refund_decided_at=CASE WHEN refund_request_status='pendente' THEN ? ELSE refund_decided_at END
+    WHERE id=? AND status='confirmado'`)
+    .run(refundedAt, refundId, refundedAt, fresh.id);
   const done = await db.prepare('SELECT * FROM orders WHERE id=?').get(fresh.id);
   console.log(`reembolso: pedido ${done.code} reembolsado (${money(done.total)})${refundId ? ' refund ' + refundId : ' (grátis, sem API)'}`);
   const email = await sendRefundEmail(done, opts.mailOpts || {});
   return { ok: true, order: done, email };
 }
 
+
+// ---- Pedido de reembolso pelo comprador (padrão Sympla) ----
+// O cliente pede; o organizador decide. Pedir NÃO reembolsa na hora:
+// grava refund_requested_at + motivo e refund_request_status='pendente',
+// avisa o organizador por e-mail e o ingresso continua válido até a
+// decisão. Aprovar executa o reembolso que já existe (refundOrder);
+// recusar marca 'recusado', avisa o comprador e ele NÃO pede de novo
+// nesse pedido (o organizador ainda pode reembolsar direto do painel
+// se mudar de ideia). Regras: só o comprador dono do pedido (conta
+// logada com o mesmo e-mail ou quem tem o código do pedido), só pedido
+// confirmado, nenhum ingresso já usado no check-in, sem duplicar pedido.
+const nowText = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
+const isBuyerOwner = (order, user, codeProvided) =>
+  Boolean(user && order && (String(user.email || '').toLowerCase() === String(order.buyer_email || '').toLowerCase()
+    || (codeProvided && codeProvided === order.code)));
+
+async function requestRefund(order, user, reason, opts = {}) {
+  const fail = error => ({ ok: false, error });
+  const fresh = await db.prepare('SELECT * FROM orders WHERE id=?').get(order.id);
+  if (!fresh) return fail('Pedido não encontrado.');
+  if (!isBuyerOwner(fresh, user, opts.codeProvided)) return fail('Esse pedido não é teu.');
+  if (fresh.status === 'reembolsado') return fail('Esse pedido já foi reembolsado.');
+  if (fresh.status !== 'confirmado') return fail('Só dá pra pedir reembolso de pedido confirmado (esse está "' + fresh.status + '").');
+  if (fresh.refund_request_status === 'pendente')
+    return fail('Teu pedido de reembolso já foi enviado — aguardando o organizador decidir.');
+  if (fresh.refund_request_status === 'recusado')
+    return fail('O organizador já analisou e recusou o reembolso desse pedido. Teu ingresso continua válido.');
+  if (fresh.refund_request_status === 'aprovado')
+    return fail('O reembolso desse pedido já foi aprovado.');
+  const used = Number((await db.prepare('SELECT COUNT(*) c FROM tickets WHERE order_id=? AND used=1').get(fresh.id)).c);
+  if (used > 0) return fail('Não dá pra pedir reembolso: ingresso desse pedido já foi usado no check-in (tu já entrou).');
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  const requestedAt = nowText();
+  await db.prepare(`UPDATE orders SET refund_requested_at=?, refund_request_reason=?,
+    refund_request_status='pendente', refund_decided_at='', refund_request_email_sent=0
+    WHERE id=? AND status='confirmado' AND (refund_request_status IS NULL OR refund_request_status='')`)
+    .run(requestedAt, cleanReason, fresh.id);
+  const done = await db.prepare('SELECT * FROM orders WHERE id=?').get(fresh.id);
+  if (done.refund_request_status !== 'pendente' || done.refund_requested_at !== requestedAt)
+    return fail('Teu pedido de reembolso já foi enviado — aguardando o organizador decidir.');
+  console.log(`pedido de reembolso: ${done.code} (${money(done.total)}) aguardando o organizador`);
+  const email = await sendRefundRequestEmail(done, { ...(opts.mailOpts || {}), baseUrl: opts.baseUrl || '' });
+  return { ok: true, order: done, email };
+}
+
+async function approveRefundRequest(order, user, opts = {}) {
+  const fail = error => ({ ok: false, error });
+  const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(order.event_id);
+  if (!ev || !user || ev.owner_id !== user.id) return fail('Esse pedido não é de um evento teu.');
+  const fresh = await db.prepare('SELECT * FROM orders WHERE id=?').get(order.id);
+  if (!fresh) return fail('Pedido não encontrado.');
+  if (fresh.refund_request_status !== 'pendente')
+    return fail('Esse pedido não tem solicitação de reembolso aguardando decisão.');
+  // Aprovar = executar o reembolso existente. Se a API falhar, a
+  // solicitação continua 'pendente' pra tentar de novo (ou recusar).
+  const r = await refundOrder(fresh, user, opts);
+  if (!r.ok) return r;
+  return { ok: true, order: r.order, email: r.email };
+}
+
+async function refuseRefundRequest(order, user, opts = {}) {
+  const fail = error => ({ ok: false, error });
+  const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(order.event_id);
+  if (!ev || !user || ev.owner_id !== user.id) return fail('Esse pedido não é de um evento teu.');
+  const fresh = await db.prepare('SELECT * FROM orders WHERE id=?').get(order.id);
+  if (!fresh) return fail('Pedido não encontrado.');
+  if (fresh.refund_request_status !== 'pendente')
+    return fail('Esse pedido não tem solicitação de reembolso aguardando decisão.');
+  const decidedAt = nowText();
+  await db.prepare(`UPDATE orders SET refund_request_status='recusado', refund_decided_at=?,
+    refund_refused_email_sent=0 WHERE id=? AND refund_request_status='pendente'`)
+    .run(decidedAt, fresh.id);
+  const done = await db.prepare('SELECT * FROM orders WHERE id=?').get(fresh.id);
+  if (done.refund_request_status !== 'recusado')
+    return fail('Essa solicitação já foi decidida.');
+  console.log(`pedido de reembolso recusado: ${done.code} (${money(done.total)})`);
+  const email = await sendRefundRefusedEmail(done, opts.mailOpts || {});
+  return { ok: true, order: done, email };
+}
+
+// Bloco do pedido de reembolso nas telas do comprador (página do pedido
+// e Meus ingressos): botão com confirmação + motivo opcional, ou a
+// situação da solicitação já feita.
+function refundRequestBlock(o, usados) {
+  if (o.status !== 'confirmado') return '';
+  if (o.refund_request_status === 'pendente')
+    return `<div class="card" style="border:2px solid #f59e0b;background:#fffbeb">
+      <b>⏳ Reembolso solicitado — aguardando o organizador</b>
+      ${o.refund_requested_at ? `<br><span class="muted">Pedido enviado em ${esc(o.refund_requested_at)}.</span>` : ''}
+      ${o.refund_request_reason ? `<br><span class="muted">Teu motivo: “${esc(o.refund_request_reason)}”</span>` : ''}
+      <br><span class="muted">Nada foi devolvido ainda: quem decide é o organizador. Teu ingresso continua válido até lá; se aprovar, o valor volta pela mesma forma de pagamento e tu recebe e-mail avisando.</span></div>`;
+  if (o.refund_request_status === 'recusado')
+    return `<div class="card"><b>Pedido de reembolso recusado pelo organizador</b>
+      ${o.refund_decided_at ? `<br><span class="muted">Decisão em ${esc(o.refund_decided_at)}.</span>` : ''}
+      <br><span class="muted">Teu ingresso continua válido — mostra o QR Code na entrada normalmente.</span></div>`;
+  if (usados > 0)
+    return '<p class="muted">Ingresso já usado no check-in — não dá mais pra pedir reembolso desse pedido.</p>';
+  return `<form method="post" action="/pedido/${esc(o.code)}/pedir-reembolso" class="card"
+    onsubmit="return confirm('Pedir o reembolso de ${money(o.total)} do pedido ${esc(o.code)}? O organizador decide: se aprovar, o valor volta pela mesma forma de pagamento e os ingressos são cancelados. Até lá, teu ingresso continua válido.')">
+    <b>Não vai poder ir?</b>
+    <label>Motivo (opcional)<textarea name="reason" maxlength="500" rows="2" placeholder="Conta pro organizador por que tu quer o reembolso"></textarea></label>
+    <button class="btn-danger">Pedir reembolso</button>
+    <p class="muted">O pedido vai pro organizador decidir — não é automático.</p></form>`;
+}
 
 // ---- Tela de entrada (primeira tela do site) ----
 // Pedido do dono: ao abrir o link, a pessoa vê logo/nome da empresa e
@@ -951,8 +1212,8 @@ function safeNext(v) {
 function destFor(pathname) {
   let m;
   if ((m = pathname.match(/^\/comprar\/(\d+)$/))) return '/evento/' + m[1];
-  if ((m = pathname.match(/^\/pedido\/([\w-]+)\/novo-pix$/))) return '/pedido/' + m[1];
-  if (/^\/organizar\/(reembolsar|excluir)\//.test(pathname)) return '/organizar';
+  if ((m = pathname.match(/^\/pedido\/([\w-]+)\/(novo-pix|pedir-reembolso)$/))) return '/pedido/' + m[1];
+  if (/^\/organizar\/(reembolsar|reembolso|excluir)\//.test(pathname)) return '/organizar';
   if (pathname === '/webhook/mercadopago') return '/';
   return safeNext(pathname);
 }
@@ -1145,6 +1406,20 @@ const server = http.createServer(async (req, res) => {
       return redirect('/pedido/' + order.code);
     }
 
+    const pedirReembolsoMatch = url.pathname.match(/^\/pedido\/([\w-]+)\/pedir-reembolso$/);
+    if (pedirReembolsoMatch && req.method === 'POST') {
+      const order = await db.prepare('SELECT * FROM orders WHERE code=?').get(pedirReembolsoMatch[1]);
+      if (!order) return send(layout('Não achei', '<p>Pedido não encontrado.</p>', user), 404);
+      const form = await parseBody(req);
+      const r = await requestRefund(order, user, form.reason, { codeProvided: pedirReembolsoMatch[1], baseUrl });
+      if (!r.ok) return send(layout('Pedir reembolso', `<h1>Não deu pra pedir</h1><p class="err">${esc(r.error)}</p>
+        <p><a href="/pedido/${esc(order.code)}">Voltar pro pedido</a></p>`, user));
+      return send(layout('Pedir reembolso', `<h1>Reembolso solicitado ⏳</h1>
+        <p>Teu pedido foi pro organizador decidir. <b>Nada foi devolvido ainda</b> e teu ingresso continua válido até lá.</p>
+        <p>Se ele aprovar, os <b>${money(r.order.total)}</b> voltam pela mesma forma de pagamento (Pix na conta de onde saiu; cartão na fatura), os ingressos são cancelados e tu recebe e-mail avisando. Se recusar, tu também é avisado por e-mail.</p>
+        <p><a href="/pedido/${esc(r.order.code)}">Voltar pro pedido</a></p>`, user));
+    }
+
     const orderMatch = url.pathname.match(/^\/pedido\/([\w-]+)$/);
     if (orderMatch) {
       let order = await db.prepare('SELECT * FROM orders WHERE code=?').get(orderMatch[1]);
@@ -1167,6 +1442,7 @@ const server = http.createServer(async (req, res) => {
       } else if (order.status === 'confirmado') {
         for (const t of tickets) body += `<div class="card"><b>${esc(t.ticket_type_name)}</b><br><img src="${await QRCode.toDataURL(t.code)}" width="220"><br>Código: <b>${esc(t.code)}</b>${t.used ? '<br><span class="err">Já usado</span>' : ''}</div>`;
         body += '<p>Mostra o QR Code na entrada. Também enviamos pro teu e-mail.</p>';
+        body += refundRequestBlock(order, tickets.filter(t => t.used).length);
       } else if (order.payment_method === 'pix' && order.pix_qr_code && !pixExpired(order)) {
         const qrImg = order.pix_qr_base64
           ? `<img class="pixqr" alt="QR Code do Pix" src="data:image/png;base64,${esc(order.pix_qr_base64)}">`
@@ -1217,8 +1493,10 @@ const server = http.createServer(async (req, res) => {
       const email = url.searchParams.get('email') || user?.email || '';
       let body = `<h1>Meus ingressos</h1><form><label>Teu e-mail<input name="email" type="email" value="${esc(email)}"></label><button>Buscar</button></form>`;
       if (email) {
-        const orders = await db.prepare('SELECT o.*, e.title FROM orders o JOIN events e ON e.id=o.event_id WHERE o.buyer_email=? ORDER BY o.id DESC').all(email);
-        body += orders.map(o => `<div class="card"><b>${esc(o.title)}</b><br>Pedido <a href="/pedido/${esc(o.code)}">${esc(o.code)}</a> · ${money(o.total)} · ${esc(o.status)}</div>`).join('') || '<p>Nenhum ingresso nesse e-mail.</p>';
+        const orders = await db.prepare(`SELECT o.*, e.title,
+          (SELECT COUNT(*) FROM tickets t WHERE t.order_id=o.id AND t.used=1) AS usados
+          FROM orders o JOIN events e ON e.id=o.event_id WHERE o.buyer_email=? ORDER BY o.id DESC`).all(email);
+        body += orders.map(o => `<div class="card"><b>${esc(o.title)}</b><br>Pedido <a href="/pedido/${esc(o.code)}">${esc(o.code)}</a> · ${money(o.total)} · ${esc(o.status)}${refundRequestBlock(o, Number(o.usados) || 0)}</div>`).join('') || '<p>Nenhum ingresso nesse e-mail.</p>';
       }
       return send(layout('Meus ingressos', body, user));
     }
@@ -1260,8 +1538,10 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/organizar') {
       if (!user) return redirect('/entrar');
       const events = await db.prepare(`SELECT e.id, e.title, e.date, e.time, e.city, e.cover,
-        COALESCE(tk.sold, 0) AS sold, COALESCE(o.gross, 0) AS gross, COALESCE(o.fees, 0) AS fees
+        COALESCE(tk.sold, 0) AS sold, COALESCE(o.gross, 0) AS gross, COALESCE(o.fees, 0) AS fees,
+        COALESCE(rr.pending_requests, 0) AS pending_requests
         FROM events e
+        LEFT JOIN (SELECT event_id, COUNT(*) AS pending_requests FROM orders WHERE refund_request_status='pendente' GROUP BY event_id) rr ON rr.event_id=e.id
         LEFT JOIN (SELECT o2.event_id, COUNT(*) AS sold FROM tickets t JOIN orders o2 ON o2.id=t.order_id WHERE o2.status='confirmado' GROUP BY o2.event_id) tk ON tk.event_id=e.id
         LEFT JOIN (SELECT event_id, SUM(total) AS gross, SUM(fee) AS fees FROM orders WHERE status='confirmado' GROUP BY event_id) o ON o.event_id=e.id
         WHERE e.owner_id=? ORDER BY e.id DESC`).all(user.id);
@@ -1271,6 +1551,7 @@ const server = http.createServer(async (req, res) => {
         ${events.map(e => `<div class="card">${coverHtml(e)}<h3>${esc(e.title)}</h3>
           <p>${esc(e.date)} ${esc(e.time)} · ${esc(e.city)}</p>
           <p>Ingressos vendidos: <b>${e.sold}</b> · Bruto: <b>${money(e.gross)}</b> · Taxa: ${money(e.fees)} · Teu repasse: <b>${money(e.gross - e.fees)}</b></p>
+          ${Number(e.pending_requests) > 0 ? `<p class="err">⚠️ ${e.pending_requests} pedido(s) de reembolso aguardando tua decisão — <a href="/organizar/pedidos/${e.id}">ver agora</a></p>` : ''}
           <p><a href="/evento/${e.id}">Ver página pública</a> · <a href="/organizar/editar/${e.id}">Editar</a> · <a href="/organizar/pedidos/${e.id}">Pedidos e reembolsos</a></p>
           <form method="post" action="/organizar/excluir/${e.id}" onsubmit="return confirm('Excluir o evento ${esc(e.title)}? Não tem volta.')"><button class="btn-danger">Excluir evento</button></form></div>`).join('') || '<p>Nenhum evento ainda.</p>'}`, user));
     }
@@ -1364,18 +1645,30 @@ const server = http.createServer(async (req, res) => {
       const orders = await db.prepare(`SELECT o.*,
         (SELECT COUNT(*) FROM tickets t WHERE t.order_id=o.id) AS qtd,
         (SELECT COUNT(*) FROM tickets t WHERE t.order_id=o.id AND t.used=1) AS usados
-        FROM orders o WHERE o.event_id=? ORDER BY o.id DESC`).all(ev.id);
+        FROM orders o WHERE o.event_id=?
+        ORDER BY CASE WHEN o.refund_request_status='pendente' THEN 0 ELSE 1 END, o.id DESC`).all(ev.id);
       const statusLabel = { confirmado: '✅ Confirmado', pendente: '⏳ Aguardando pagamento', reembolsado: '💸 Reembolsado' };
       const methodLabel = o => !(Number(o.total) > 0) ? 'Grátis' : o.payment_method === 'cartao' ? 'Cartão' : 'Pix';
       return send(layout('Pedidos', `<h1>Pedidos — ${esc(ev.title)}</h1>
         <p><a href="/organizar">← Voltar pro painel</a></p>
-        <p class="muted">Reembolsar devolve o valor total pra quem comprou (Pix volta pra conta de quem pagou; cartão volta pra fatura), cancela os ingressos na hora e avisa o comprador por e-mail. Pedido reembolsado sai das contas de vendas/taxa/repasse. Não dá pra reembolsar ingresso já usado no check-in.</p>
-        ${orders.map(o => `<div class="card">
+        <p class="muted">Reembolsar devolve o valor total pra quem comprou (Pix volta pra conta de quem pagou; cartão volta pra fatura), cancela os ingressos na hora e avisa o comprador por e-mail. Pedido reembolsado sai das contas de vendas/taxa/repasse. Não dá pra reembolsar ingresso já usado no check-in. Quando o comprador pede reembolso, a solicitação aparece destacada aqui pra tu aprovar ou recusar — nada é devolvido antes da tua decisão.</p>
+        ${orders.map(o => `<div class="card"${o.refund_request_status === 'pendente' ? ' style="border:2px solid #f59e0b;background:#fffbeb"' : ''}>
           <b>${esc(o.buyer_name)}</b> · ${esc(o.buyer_email)}<br>
           Pedido ${esc(o.code)} · ${o.qtd} ingresso(s) · ${money(o.total)} (${methodLabel(o)}) · ${statusLabel[o.status] || esc(o.status)}
           ${o.status === 'reembolsado' && o.refunded_at ? `<br><span class="muted">Reembolsado em ${esc(o.refunded_at)}</span>` : ''}
           ${o.usados > 0 ? `<br><span class="muted">${o.usados} ingresso(s) já usado(s) no check-in</span>` : ''}
-          ${o.status === 'confirmado' && !(o.usados > 0) ? `
+          ${o.refund_request_status === 'pendente' ? `
+          <p><b>⚠️ Pedido de reembolso do comprador</b>${o.refund_requested_at ? ` <span class="muted">(${esc(o.refund_requested_at)})</span>` : ''}
+          ${o.refund_request_reason ? `<br>Motivo: <i>“${esc(o.refund_request_reason)}”</i>` : '<br><span class="muted">Sem motivo informado.</span>'}
+          <br><span class="muted">Aprovar devolve ${money(o.total)} e cancela os ingressos. Recusar mantém a compra e avisa o comprador por e-mail.</span></p>
+          <form method="post" action="/organizar/reembolso/aprovar/${o.id}" style="display:inline-block;margin:0 8px 0 0"
+            onsubmit="return confirm('Aprovar o reembolso de ${money(o.total)} pra ${esc(o.buyer_name)} e cancelar os ingressos do pedido ${esc(o.code)}? O valor volta pela mesma forma de pagamento e não tem volta.')">
+            <button class="btn-danger">Aprovar reembolso</button></form>
+          <form method="post" action="/organizar/reembolso/recusar/${o.id}" style="display:inline-block"
+            onsubmit="return confirm('Recusar o pedido de reembolso de ${esc(o.buyer_name)} (pedido ${esc(o.code)})? A compra continua valendo e o comprador é avisado por e-mail.')">
+            <button class="btn-light">Recusar</button></form>` : ''}
+          ${o.refund_request_status === 'recusado' ? `<br><span class="muted">Pedido de reembolso do comprador recusado${o.refund_decided_at ? ' em ' + esc(o.refund_decided_at) : ''}.</span>` : ''}
+          ${o.status === 'confirmado' && !(o.usados > 0) && o.refund_request_status !== 'pendente' ? `
           <form method="post" action="/organizar/reembolsar/${o.id}" style="margin-top:10px"
             onsubmit="return confirm('Reembolsar ${money(o.total)} pra ${esc(o.buyer_name)} e cancelar os ingressos do pedido ${esc(o.code)}? O valor volta pela mesma forma de pagamento e não tem volta.')">
             <button class="btn-danger">Reembolsar</button></form>` : ''}
@@ -1394,6 +1687,26 @@ const server = http.createServer(async (req, res) => {
         <p>Pedido <b>${esc(r.order.code)}</b> de ${esc(r.order.buyer_name)}: <b>${money(r.order.total)}</b> devolvido pela mesma forma de pagamento.</p>
         <p>Os ingressos foram cancelados (o QR Code não entra mais) e o pedido saiu das contas do painel.
         ${r.email === 'enviado' ? 'O comprador foi avisado por e-mail.' : 'O aviso por e-mail vai ser reenviado sozinho.'}</p>
+        <p><a href="/organizar/pedidos/${r.order.event_id}">Voltar pros pedidos</a> · <a href="/organizar">Painel</a></p>`, user));
+    }
+
+    const decideRefundMatch = url.pathname.match(/^\/organizar\/reembolso\/(aprovar|recusar)\/(\d+)$/);
+    if (decideRefundMatch && req.method === 'POST') {
+      if (!user) return redirect('/entrar');
+      const order = await db.prepare('SELECT * FROM orders WHERE id=?').get(decideRefundMatch[2]);
+      if (!order) return send(layout('Não achei', '<p>Pedido não encontrado.</p>', user), 404);
+      const approve = decideRefundMatch[1] === 'aprovar';
+      const r = approve ? await approveRefundRequest(order, user) : await refuseRefundRequest(order, user);
+      if (!r.ok) return send(layout('Pedido de reembolso', `<h1>${approve ? 'Não aprovou' : 'Não recusou'}</h1><p class="err">${esc(r.error)}</p>
+        <p><a href="/organizar/pedidos/${order.event_id}">Voltar pros pedidos</a></p>`, user));
+      if (approve) return send(layout('Pedido de reembolso', `<h1>Reembolso aprovado e feito! 💸</h1>
+        <p>Pedido <b>${esc(r.order.code)}</b> de ${esc(r.order.buyer_name)}: <b>${money(r.order.total)}</b> devolvido pela mesma forma de pagamento.</p>
+        <p>Os ingressos foram cancelados (o QR Code não entra mais) e o pedido saiu das contas do painel.
+        ${r.email === 'enviado' ? 'O comprador foi avisado por e-mail.' : 'O aviso por e-mail vai ser reenviado sozinho.'}</p>
+        <p><a href="/organizar/pedidos/${r.order.event_id}">Voltar pros pedidos</a> · <a href="/organizar">Painel</a></p>`, user));
+      return send(layout('Pedido de reembolso', `<h1>Pedido de reembolso recusado</h1>
+        <p>A compra de <b>${esc(r.order.buyer_name)}</b> (pedido <b>${esc(r.order.code)}</b>, ${money(r.order.total)}) continua valendo e os ingressos seguem ativos.</p>
+        <p>${r.email === 'enviado' ? 'O comprador foi avisado por e-mail.' : 'O aviso por e-mail vai ser reenviado sozinho.'}</p>
         <p><a href="/organizar/pedidos/${r.order.event_id}">Voltar pros pedidos</a> · <a href="/organizar">Painel</a></p>`, user));
     }
 
@@ -1443,4 +1756,4 @@ if (require.main === module) {
     Number(process.env.EMAIL_RESEND_INTERVAL_MS) || 10 * 60 * 1000).unref();
 })();
 }
-module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, safeNext, destFor, entryPage };
+module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundRequestEmail, buildRefundRefusedEmail, sendRefundRequestEmail, sendRefundRefusedEmail, requestRefund, approveRefundRequest, refuseRefundRequest, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage };
