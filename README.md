@@ -3,7 +3,7 @@
 Site de ingressos completo: vitrine, página do evento, compra no Pix/cartão
 (Mercado Pago Checkout Pro), ingresso com QR Code, conta de organizador,
 criar evento, painel de vendas (taxa 10%) e check-in na portaria.
-Evento de teste de R$ 0,50 já vem criado.
+Evento de teste de R$ 1,00 já vem criado (R$ 0,50 escondia o Pix no Checkout Pro; ingresso pago precisa ser R$ 1,00 ou mais, ou 0 = grátis).
 
 ## O que o dono precisa fazer (uma vez só, ~15 min)
 
@@ -19,6 +19,10 @@ Evento de teste de R$ 0,50 já vem criado.
    - `MP_ACCESS_TOKEN` = o Access Token de produção do Mercado Pago
      (começa com `APP_USR-`). **Só no painel do Render, nunca no código
      nem no chat.**
+   - `DATABASE_URL` = a connection string do Postgres grátis do Neon
+     (passo a passo na seção "Banco de dados que não zera" abaixo).
+     **Sem isso os dados zeram a cada deploy.** Só no painel do Render,
+     nunca no código nem no chat — ela contém a senha do banco.
    - `APP_URL` = depois do primeiro deploy, o endereço que o Render der
      (ex.: `https://vemproevento.onrender.com`). Sem isso o retorno do
      pagamento pode falhar.
@@ -27,7 +31,13 @@ Evento de teste de R$ 0,50 já vem criado.
      de um provedor de e-mail. Sem SMTP, o ingresso aparece na tela do
      comprador com QR Code, mas não vai por e-mail.
 6. **Deploy** e espera ficar verde. Abre o endereço, compra o evento de
-   teste de R$ 0,50 no Pix e confere: pagou → ingresso com QR liberou.
+   teste de R$ 1,00 no Pix e confere: pagou → ingresso com QR liberou.
+   - **Pix não aparece no checkout?** Quase sempre é a conta: o Pix só é
+     exibido se a conta vendedora do Mercado Pago tiver uma **chave Pix
+     cadastrada** (app do Mercado Pago → Pix → cadastrar chave). Cadastra e
+     tenta de novo.
+   - Compra de teste: faz como **outro comprador** (outro e-mail, sem estar
+     logado na conta do Mercado Pago que recebe), senão o Pix pode sumir.
 
 ## Pra não dormir
 
@@ -37,14 +47,30 @@ a cada 10 minutos (o Mestre faz isso, ou um serviço grátis tipo
 UptimeRobot). Atenção: são 750h grátis/mês; acordado o mês inteiro usa
 ~744h — cabe, mas no limite.
 
-## Avisos sinceros (banco de dados)
+## Banco de dados que não zera (Neon grátis, uma vez só, ~5 min)
 
-- Hoje usa **SQLite em arquivo**. No Render grátis o disco é **efêmero**:
-  a cada deploy/reinício, contas/eventos/vendas podem zerar. Serve pra
-  começar e fechar o primeiro cliente, **não** é definitivo.
-- Antes de vender evento de verdade pra valer, migrar pra Postgres:
-  Render free expira em 30 dias; o pago custa ~US$ 7/mês. Quando entrar
-  o primeiro dinheiro, esse é o primeiro gasto.
+O disco do Render grátis é efêmero: sem banco externo, contas/eventos/vendas
+zeram a cada deploy. A solução grátis é o **Neon** (Postgres serverless,
+plano free permanente, sem cartão; o banco "dorme" sem uso e acorda sozinho
+na primeira visita — os dados ficam).
+
+1. Entra em **neon.tech** → **Sign up** (pode entrar com o GitHub).
+2. **New Project** (ou "Create project"): nome `vemproevento`, região a mais
+   perto do Render (ex.: US East), resto no padrão → **Create Project**.
+3. Na tela do projeto, clica em **Connect** e copia a **connection string**
+   (começa com `postgresql://...` e termina com `sslmode=require`; a versão
+   com `-pooler` no endereço é a ideal).
+4. No **Render**: serviço `vemproevento` → **Environment** → **Add
+   Environment Variable**: chave `DATABASE_URL`, valor = a connection string
+   copiada → **Save, rebuild, and deploy**.
+5. Pronto: no próximo deploy o site cria as tabelas sozinho no Neon e os
+   dados param de zerar. A connection string é segredo (tem a senha do
+   banco): cola só no Render, nunca no código nem no chat.
+
+Sem `DATABASE_URL`, o site roda com SQLite local — serve pra testar no
+computador, mas no Render os dados zeram em deploy/reinício.
+
+Outros avisos:
 - Repasse ao organizador: manual via Pix em até 2 dias úteis após o
   evento (o painel mostra bruto, taxa de 10% e repasse). Sem split
   automático do Mercado Pago nesta versão.

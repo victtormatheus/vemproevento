@@ -1,5 +1,6 @@
 // VemProEvento — app standalone (Node >= 22, sem framework)
-// Env vars: PORT, MP_ACCESS_TOKEN, APP_URL, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM, DB_PATH
+// Env vars: PORT, MP_ACCESS_TOKEN, APP_URL, DATABASE_URL (Postgres externo; sem ela usa SQLite local),
+// SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM, DB_PATH
 const http = require('node:http');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -12,24 +13,104 @@ const MP_TOKEN = process.env.MP_ACCESS_TOKEN || '';
 const APP_URL = (process.env.APP_URL || '').replace(/\/$/, '');
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'vemproevento.db');
 const FEE = 0.10; // taxa VemProEvento: 10%, só quando vende
+// Piso de compra paga: abaixo de R$ 1,00 o Checkout Pro pode esconder o Pix
+// (mínimo do meio de pagamento). Ingresso pago tem que ser >= R$ 1,00; 0 = grátis.
+const MP_MIN_PAID = 1.00;
 
-const db = new DatabaseSync(DB_PATH);
-db.exec(`
+// Banco de dados:
+// - Com DATABASE_URL: Postgres externo (Neon/Supabase free) — os dados NÃO
+//   zeram em deploy/reinício do Render. É o modo de produção.
+// - Sem DATABASE_URL: SQLite em arquivo local (dev/teste; no Render free o
+//   disco é efêmero e zera). A API await db.prepare(sql).get/all/run é a mesma.
+// channel_binding (que o Neon acrescenta) não funciona no pooler — remove.
+const DATABASE_URL = (process.env.DATABASE_URL || '').replace(/([?&])channel_binding=[^&]*&?/, '$1').replace(/[?&]$/, '');
+let pool = null, sqlite = null;
+if (DATABASE_URL) {
+  const { Pool } = require('pg');
+  pool = new Pool({
+    connectionString: DATABASE_URL,
+    // Neon/Supabase exigem SSL; banco local de teste, não.
+    ssl: /localhost|127\.0\.0\.1/.test(DATABASE_URL) ? false : { rejectUnauthorized: false },
+    max: 5,
+    connectionTimeoutMillis: 15000, // Neon free "acorda" na 1ª conexão
+  });
+  pool.on('error', e => console.error('Postgres:', e.message));
+} else {
+  sqlite = new DatabaseSync(DB_PATH);
+}
+const cleanArgs = args => args.map(v => (v === undefined ? null : v));
+function pgSql(sql) { // ? -> $1,$2... e INSERT devolve o id criado
+  let i = 0;
+  let out = sql.replace(/\?/g, () => '$' + (++i));
+  const m = out.match(/^\s*INSERT INTO (\w+)/i);
+  if (m && m[1] !== 'sessions' && !/RETURNING/i.test(out)) out += ' RETURNING id';
+  return out;
+}
+const pgQuery = client => async (sql, args) => (await client.query(pgSql(sql), cleanArgs(args))).rows;
+async function sqliteQuery(sql, args) {
+  const st = sqlite.prepare(sql);
+  if (/^\s*SELECT/i.test(sql)) return st.all(...cleanArgs(args));
+  const r = st.run(...cleanArgs(args));
+  return [{ id: Number(r.lastInsertRowid) }];
+}
+const prepareWith = query => sql => ({
+  get: async (...args) => (await query(sql, args))[0],
+  all: async (...args) => query(sql, args),
+  run: async (...args) => { const rows = await query(sql, args); return { lastInsertRowid: rows[0]?.id ?? null }; },
+});
+const db = {
+  prepare: prepareWith(pool ? pgQuery(pool) : sqliteQuery),
+  exec: async sql => { if (pool) await pool.query(sql); else sqlite.exec(sql); },
+  transaction: async fn => {
+    if (!pool) {
+      sqlite.exec('BEGIN');
+      try { const r = await fn(db); sqlite.exec('COMMIT'); return r; }
+      catch (e) { sqlite.exec('ROLLBACK'); throw e; }
+    }
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const r = await fn({ prepare: prepareWith(pgQuery(client)) });
+      await client.query('COMMIT');
+      return r;
+    } catch (e) { await client.query('ROLLBACK'); throw e; }
+    finally { client.release(); }
+  },
+};
+
+const DDL = pool ? `
+CREATE TABLE IF NOT EXISTS accounts (id SERIAL PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
+CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
+CREATE TABLE IF NOT EXISTS events (id SERIAL PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
+CREATE TABLE IF NOT EXISTS ticket_types (id SERIAL PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER);
+CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
+CREATE TABLE IF NOT EXISTS tickets (id SERIAL PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
+` : `
 CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
-CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS ticket_types (id INTEGER PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER);
 CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
-`);
-try { db.exec("ALTER TABLE events ADD COLUMN cover TEXT DEFAULT ''"); } catch {} // capa (data URL ou URL)
+`;
 
-// Evento de teste R$ 0,50 (só cria uma vez)
-if (!db.prepare("SELECT id FROM events WHERE title LIKE 'Evento de teste%'").get()) {
-  const d = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
-  const ev = db.prepare("INSERT INTO events (owner_id,title,description,date,time,city,venue) VALUES (NULL,?,?,?,?,?,?)")
-    .run('Evento de teste — compra de R$ 0,50', 'Evento só pra testar a compra no Pix/cartão. Não é um evento de verdade.', d, '19:00', 'Planaltina-DF', 'Local de teste');
-  db.prepare('INSERT INTO ticket_types (event_id,name,price,qty) VALUES (?,?,?,?)').run(ev.lastInsertRowid, 'Ingresso de teste', 0.50, 100);
+async function initDb() {
+  await db.exec(DDL); // cria as tabelas na 1ª conexão (idempotente)
+  if (!pool) { try { await db.exec("ALTER TABLE events ADD COLUMN cover TEXT DEFAULT ''"); } catch {} } // banco SQLite antigo
+  // Evento de teste R$ 1,00 (só cria uma vez).
+  // Era R$ 0,50, mas nesse valor o Checkout Pro abriu SEM a opção Pix
+  // (só saldo/cartões/Google Pay) — R$ 1,00 é o menor valor seguro pro Pix aparecer.
+  const existing = await await db.prepare("SELECT id FROM events WHERE LOWER(title) LIKE 'evento de teste%'").get();
+  if (existing) {
+    // Banco que já tinha o teste de R$ 0,50: sobe o preço e o título pra R$ 1,00.
+    await await db.prepare("UPDATE ticket_types SET price=? WHERE event_id=? AND price>0 AND price<?").run(MP_MIN_PAID, existing.id, MP_MIN_PAID);
+    await await db.prepare("UPDATE events SET title='Evento de teste — compra de R$ 1,00' WHERE id=?").run(existing.id);
+  } else {
+    const d = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+    const ev = await await db.prepare("INSERT INTO events (owner_id,title,description,date,time,city,venue) VALUES (NULL,?,?,?,?,?,?)")
+      .run('Evento de teste — compra de R$ 1,00', 'Evento só pra testar a compra no Pix/cartão. Não é um evento de verdade.', d, '19:00', 'Planaltina-DF', 'Local de teste');
+    await await db.prepare('INSERT INTO ticket_types (event_id,name,price,qty) VALUES (?,?,?,?)').run(ev.lastInsertRowid, 'Ingresso de teste', MP_MIN_PAID, 100);
+  }
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -100,7 +181,7 @@ async function sendTicketEmail(order, tickets) {
   try {
     const nodemailer = require('nodemailer');
     const t = nodemailer.createTransport({ host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT || 587), secure: Number(process.env.SMTP_PORT) === 465, auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } });
-    const ev = db.prepare('SELECT * FROM events WHERE id=?').get(order.event_id);
+    const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(order.event_id);
     const parts = [];
     for (const tk of tickets) {
       const qr = await QRCode.toDataURL(tk.code);
@@ -113,28 +194,48 @@ async function sendTicketEmail(order, tickets) {
 
 async function confirmOrder(order) {
   if (order.status === 'confirmado') return;
-  db.prepare("UPDATE orders SET status='confirmado' WHERE id=?").run(order.id);
-  const tickets = db.prepare('SELECT * FROM tickets WHERE order_id=?').all(order.id);
+  await db.prepare("UPDATE orders SET status='confirmado' WHERE id=?").run(order.id);
+  const tickets = await db.prepare('SELECT * FROM tickets WHERE order_id=?').all(order.id);
   await sendTicketEmail(order, tickets);
+}
+
+// Monta a preferência do Checkout Pro: Pix + cartão, boleto fora.
+// - Pix é o tipo 'bank_transfer' e cartão é 'credit_card'/'debit_card':
+//   NENHUM dos dois entra em excluded_payment_types (só 'ticket'=boleto e 'atm').
+// - binary_mode:false é obrigatório: com true o Mercado Pago só aceita
+//   aprovação instantânea e esconde Pix/boleto (que nascem pendentes).
+// - default_payment_method_id:'pix' abre o checkout já sugerindo o Pix.
+// Atenção (conta, não código): o Pix só aparece se a conta vendedora do
+// Mercado Pago tiver uma CHAVE PIX cadastrada; e compra de teste deve ser
+// feita como outro comprador (não logado na conta que recebe).
+function buildPreferencePayload(order, ev, items, baseUrl) {
+  return {
+    items: items.map(i => ({ title: `${ev.title} — ${i.name}`, quantity: i.qty, unit_price: Number(i.price), currency_id: 'BRL' })),
+    payer: { name: order.buyer_name, email: order.buyer_email },
+    external_reference: order.code,
+    binary_mode: false,
+    payment_methods: {
+      excluded_payment_types: [{ id: 'ticket' }, { id: 'atm' }], // boleto e caixa eletrônico fora; Pix (bank_transfer) e cartão liberados
+      excluded_payment_methods: [],
+      default_payment_method_id: 'pix',
+      installments: 12,
+      default_installments: 1,
+    },
+    back_urls: { success: `${baseUrl}/pedido/${order.code}`, failure: `${baseUrl}/pedido/${order.code}`, pending: `${baseUrl}/pedido/${order.code}` },
+    auto_return: 'approved',
+    notification_url: `${baseUrl}/webhook/mercadopago`,
+  };
 }
 
 async function mpCreatePreference(order, ev, items, baseUrl) {
   const res = await fetch('https://api.mercadopago.com/checkout/preferences', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + MP_TOKEN, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      items: items.map(i => ({ title: `${ev.title} — ${i.name}`, quantity: i.qty, unit_price: i.price, currency_id: 'BRL' })),
-      payer: { name: order.buyer_name, email: order.buyer_email },
-      external_reference: order.code,
-      payment_methods: { excluded_payment_types: [{ id: 'ticket' }, { id: 'atm' }] }, // Pix e cartão liberados
-      back_urls: { success: `${baseUrl}/pedido/${order.code}`, failure: `${baseUrl}/pedido/${order.code}`, pending: `${baseUrl}/pedido/${order.code}` },
-      auto_return: 'approved',
-      notification_url: `${baseUrl}/webhook/mercadopago`,
-    }),
+    body: JSON.stringify(buildPreferencePayload(order, ev, items, baseUrl)),
   });
   const data = await res.json();
   if (!res.ok) throw new Error('Mercado Pago: ' + (data.message || res.status));
-  db.prepare('UPDATE orders SET mp_preference_id=? WHERE id=?').run(data.id, order.id);
+  await db.prepare('UPDATE orders SET mp_preference_id=? WHERE id=?').run(data.id, order.id);
   return data.init_point;
 }
 
@@ -145,7 +246,7 @@ async function mpCheckPayment(order) {
   const data = await res.json();
   const approved = (data.results || []).find(p => p.status === 'approved');
   if (approved) {
-    db.prepare('UPDATE orders SET mp_payment_id=? WHERE id=?').run(String(approved.id), order.id);
+    await db.prepare('UPDATE orders SET mp_payment_id=? WHERE id=?').run(String(approved.id), order.id);
     await confirmOrder(order);
     return 'confirmado';
   }
@@ -161,15 +262,15 @@ function parseBody(req) {
   });
 }
 const cookies = req => Object.fromEntries((req.headers.cookie || '').split(';').map(s => s.trim().split('=').map(decodeURIComponent)).filter(a => a[0]));
-function currentUser(req) {
+async function currentUser(req) {
   const t = cookies(req).sess; if (!t) return null;
-  return db.prepare('SELECT a.* FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token=?').get(t) || null;
+  return await db.prepare('SELECT a.* FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token=?').get(t) || null;
 }
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const baseUrl = APP_URL || `https://${req.headers.host}`;
-  const user = currentUser(req);
+  const user = await currentUser(req);
   const send = (html, status = 200, headers = {}) => { res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', ...headers }); res.end(html); };
   const redirect = to => { res.writeHead(302, { Location: to }); res.end(); };
   try {
@@ -183,8 +284,8 @@ const server = http.createServer(async (req, res) => {
         const r = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, { headers: { Authorization: 'Bearer ' + MP_TOKEN } });
         if (r.ok) {
           const p = await r.json();
-          const order = db.prepare('SELECT * FROM orders WHERE code=?').get(p.external_reference || '');
-          if (order && p.status === 'approved') { db.prepare('UPDATE orders SET mp_payment_id=? WHERE id=?').run(String(p.id), order.id); await confirmOrder(order); }
+          const order = await db.prepare('SELECT * FROM orders WHERE code=?').get(p.external_reference || '');
+          if (order && p.status === 'approved') { await db.prepare('UPDATE orders SET mp_payment_id=? WHERE id=?').run(String(p.id), order.id); await confirmOrder(order); }
         }
       }
       res.writeHead(200); return res.end('ok');
@@ -192,7 +293,7 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === '/') {
       const q = url.searchParams.get('q') || '';
-      const events = db.prepare('SELECT e.*, MIN(t.price) min_price FROM events e LEFT JOIN ticket_types t ON t.event_id=e.id WHERE e.title LIKE ? OR e.city LIKE ? GROUP BY e.id ORDER BY e.date').all('%'+q+'%', '%'+q+'%');
+      const events = await db.prepare('SELECT e.id, e.title, e.date, e.time, e.city, e.venue, e.category, e.cover, t.min_price FROM events e LEFT JOIN (SELECT event_id, MIN(price) AS min_price FROM ticket_types GROUP BY event_id) t ON t.event_id=e.id WHERE LOWER(e.title) LIKE LOWER(?) OR LOWER(e.city) LIKE LOWER(?) ORDER BY e.date').all('%'+q+'%', '%'+q+'%');
       return send(layout('Explorar', `<h1>Qual vai ser o próximo rolê?</h1>
         <form><input name="q" placeholder="Buscar evento, cidade ou local..." value="${esc(q)}"></form>
         ${events.map(e => `<div class="card">${coverHtml(e)}<h2><a href="/evento/${e.id}">${esc(e.title)}</a></h2>
@@ -202,9 +303,9 @@ const server = http.createServer(async (req, res) => {
 
     const evMatch = url.pathname.match(/^\/evento\/(\d+)$/);
     if (evMatch && req.method === 'GET') {
-      const ev = db.prepare('SELECT * FROM events WHERE id=?').get(evMatch[1]);
+      const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(evMatch[1]);
       if (!ev) return send(layout('Não achei', '<p>Evento não encontrado.</p>', user), 404);
-      const types = db.prepare('SELECT * FROM ticket_types WHERE event_id=?').all(ev.id);
+      const types = await db.prepare('SELECT * FROM ticket_types WHERE event_id=?').all(ev.id);
       return send(layout(ev.title, `${coverHtml(ev, true)}<h1>${esc(ev.title)}</h1><p class="muted">${esc(ev.date)} ${esc(ev.time)} · ${esc(ev.venue)} · ${esc(ev.city)}</p>
         <p>${esc(ev.description)}</p>
         <form method="post" action="/comprar/${ev.id}" class="card"><h3>Comprar ingresso</h3>
@@ -217,18 +318,19 @@ const server = http.createServer(async (req, res) => {
 
     const buyMatch = url.pathname.match(/^\/comprar\/(\d+)$/);
     if (buyMatch && req.method === 'POST') {
-      const ev = db.prepare('SELECT * FROM events WHERE id=?').get(buyMatch[1]);
+      const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(buyMatch[1]);
       const form = await parseBody(req);
-      const types = db.prepare('SELECT * FROM ticket_types WHERE event_id=?').all(ev.id);
+      const types = await db.prepare('SELECT * FROM ticket_types WHERE event_id=?').all(ev.id);
       const items = types.map(t => ({ ...t, qty: Math.min(10, Math.max(0, Number(form['qty_' + t.id]) || 0)) })).filter(i => i.qty > 0);
       if (!items.length) return send(layout('Ops', '<p class="err">Escolhe pelo menos 1 ingresso.</p>', user));
       const total = items.reduce((s, i) => s + i.price * i.qty, 0);
+      if (total > 0 && total < MP_MIN_PAID) return send(layout('Ops', '<p class="err">Compra paga abaixo de R$ 1,00 não libera o Pix no Mercado Pago. O organizador precisa ajustar o preço do ingresso pra R$ 1,00 ou mais (ou deixar grátis).</p>', user));
       const orderCode = code('PED');
-      const ord = db.prepare('INSERT INTO orders (code,event_id,buyer_name,buyer_email,total,fee) VALUES (?,?,?,?,?,?)')
+      const ord = await db.prepare('INSERT INTO orders (code,event_id,buyer_name,buyer_email,total,fee) VALUES (?,?,?,?,?,?)')
         .run(orderCode, ev.id, form.buyer_name, form.buyer_email, total, +(total * FEE).toFixed(2));
       for (const i of items) for (let n = 0; n < i.qty; n++)
-        db.prepare('INSERT INTO tickets (order_id,code,ticket_type_name) VALUES (?,?,?)').run(ord.lastInsertRowid, code('ING'), i.name);
-      const order = db.prepare('SELECT * FROM orders WHERE id=?').get(ord.lastInsertRowid);
+        await db.prepare('INSERT INTO tickets (order_id,code,ticket_type_name) VALUES (?,?,?)').run(ord.lastInsertRowid, code('ING'), i.name);
+      const order = await db.prepare('SELECT * FROM orders WHERE id=?').get(ord.lastInsertRowid);
       if (total === 0) { await confirmOrder(order); return redirect('/pedido/' + orderCode); }
       if (!MP_TOKEN) return send(layout('Pagamento', '<p class="err">Pagamento ainda não conectado (falta MP_ACCESS_TOKEN no servidor). Pedido ' + orderCode + ' ficou pendente.</p>', user));
       const initPoint = await mpCreatePreference(order, ev, items, baseUrl);
@@ -237,11 +339,11 @@ const server = http.createServer(async (req, res) => {
 
     const orderMatch = url.pathname.match(/^\/pedido\/([\w-]+)$/);
     if (orderMatch) {
-      let order = db.prepare('SELECT * FROM orders WHERE code=?').get(orderMatch[1]);
+      let order = await db.prepare('SELECT * FROM orders WHERE code=?').get(orderMatch[1]);
       if (!order) return send(layout('Não achei', '<p>Pedido não encontrado.</p>', user), 404);
-      if (order.status === 'pendente') { await mpCheckPayment(order); order = db.prepare('SELECT * FROM orders WHERE id=?').get(order.id); }
-      const ev = db.prepare('SELECT * FROM events WHERE id=?').get(order.event_id);
-      const tickets = db.prepare('SELECT * FROM tickets WHERE order_id=?').all(order.id);
+      if (order.status === 'pendente') { await mpCheckPayment(order); order = await db.prepare('SELECT * FROM orders WHERE id=?').get(order.id); }
+      const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(order.event_id);
+      const tickets = await db.prepare('SELECT * FROM tickets WHERE order_id=?').all(order.id);
       let body = `<h1>${order.status === 'confirmado' ? 'Ingresso garantido! 🎉' : 'Pedido aguardando pagamento'}</h1>
         <p>${esc(ev.title)} · ${esc(ev.date)} ${esc(ev.time)} · ${esc(ev.city)}</p>
         <p class="muted">Pedido ${esc(order.code)} · ${money(order.total)}</p>`;
@@ -259,7 +361,7 @@ const server = http.createServer(async (req, res) => {
       const email = url.searchParams.get('email') || user?.email || '';
       let body = `<h1>Meus ingressos</h1><form><label>Teu e-mail<input name="email" type="email" value="${esc(email)}"></label><button>Buscar</button></form>`;
       if (email) {
-        const orders = db.prepare('SELECT o.*, e.title FROM orders o JOIN events e ON e.id=o.event_id WHERE o.buyer_email=? ORDER BY o.id DESC').all(email);
+        const orders = await db.prepare('SELECT o.*, e.title FROM orders o JOIN events e ON e.id=o.event_id WHERE o.buyer_email=? ORDER BY o.id DESC').all(email);
         body += orders.map(o => `<div class="card"><b>${esc(o.title)}</b><br>Pedido <a href="/pedido/${esc(o.code)}">${esc(o.code)}</a> · ${money(o.total)} · ${esc(o.status)}</div>`).join('') || '<p>Nenhum ingresso nesse e-mail.</p>';
       }
       return send(layout('Meus ingressos', body, user));
@@ -269,10 +371,10 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST') {
         const f = await parseBody(req);
         if (!f.name || !f.email || (f.password || '').length < 6) return send(layout('Criar conta', '<p class="err">Nome, e-mail e senha de pelo menos 6 caracteres.</p>', user));
-        if (db.prepare('SELECT id FROM accounts WHERE email=?').get(f.email)) return send(layout('Criar conta', '<p class="err">Já tem conta com esse e-mail. Tenta entrar.</p>', user));
-        const a = db.prepare('INSERT INTO accounts (name,email,pass_hash) VALUES (?,?,?)').run(f.name, f.email, hashPass(f.password));
+        if (await db.prepare('SELECT id FROM accounts WHERE email=?').get(f.email)) return send(layout('Criar conta', '<p class="err">Já tem conta com esse e-mail. Tenta entrar.</p>', user));
+        const a = await db.prepare('INSERT INTO accounts (name,email,pass_hash) VALUES (?,?,?)').run(f.name, f.email, hashPass(f.password));
         const token = crypto.randomBytes(24).toString('hex');
-        db.prepare('INSERT INTO sessions VALUES (?,?)').run(token, a.lastInsertRowid);
+        await db.prepare('INSERT INTO sessions VALUES (?,?)').run(token, a.lastInsertRowid);
         res.writeHead(302, { Location: '/organizar', 'Set-Cookie': `sess=${token}; HttpOnly; Path=/; Max-Age=2592000` }); return res.end();
       }
       return send(layout('Criar conta', `<h1>Criar conta de organizador</h1><form method="post" class="card">
@@ -283,10 +385,10 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/entrar') {
       if (req.method === 'POST') {
         const f = await parseBody(req);
-        const a = db.prepare('SELECT * FROM accounts WHERE email=?').get(f.email || '');
+        const a = await db.prepare('SELECT * FROM accounts WHERE email=?').get(f.email || '');
         if (!a || !checkPass(f.password || '', a.pass_hash)) return send(layout('Entrar', '<p class="err">E-mail ou senha errados. Confere e tenta de novo.</p>', user));
         const token = crypto.randomBytes(24).toString('hex');
-        db.prepare('INSERT INTO sessions VALUES (?,?)').run(token, a.id);
+        await db.prepare('INSERT INTO sessions VALUES (?,?)').run(token, a.id);
         res.writeHead(302, { Location: '/organizar', 'Set-Cookie': `sess=${token}; HttpOnly; Path=/; Max-Age=2592000` }); return res.end();
       }
       return send(layout('Entrar', `<h1>Entrar</h1><form method="post" class="card">
@@ -295,17 +397,18 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === '/sair') {
-      db.prepare('DELETE FROM sessions WHERE token=?').run(cookies(req).sess || '');
+      await db.prepare('DELETE FROM sessions WHERE token=?').run(cookies(req).sess || '');
       res.writeHead(302, { Location: '/', 'Set-Cookie': 'sess=; Path=/; Max-Age=0' }); return res.end();
     }
 
     if (url.pathname === '/organizar') {
       if (!user) return redirect('/entrar');
-      const events = db.prepare(`SELECT e.*,
-        (SELECT COUNT(*) FROM tickets t JOIN orders o ON o.id=t.order_id WHERE o.event_id=e.id AND o.status='confirmado') sold,
-        (SELECT COALESCE(SUM(total),0) FROM orders WHERE event_id=e.id AND status='confirmado') gross,
-        (SELECT COALESCE(SUM(fee),0) FROM orders WHERE event_id=e.id AND status='confirmado') fees
-        FROM events e WHERE e.owner_id=? ORDER BY e.id DESC`).all(user.id);
+      const events = await db.prepare(`SELECT e.id, e.title, e.date, e.time, e.city, e.cover,
+        COALESCE(tk.sold, 0) AS sold, COALESCE(o.gross, 0) AS gross, COALESCE(o.fees, 0) AS fees
+        FROM events e
+        LEFT JOIN (SELECT o2.event_id, COUNT(*) AS sold FROM tickets t JOIN orders o2 ON o2.id=t.order_id WHERE o2.status='confirmado' GROUP BY o2.event_id) tk ON tk.event_id=e.id
+        LEFT JOIN (SELECT event_id, SUM(total) AS gross, SUM(fee) AS fees FROM orders WHERE status='confirmado' GROUP BY event_id) o ON o.event_id=e.id
+        WHERE e.owner_id=? ORDER BY e.id DESC`).all(user.id);
       return send(layout('Organizar', `<h1>Oi, ${esc(user.name)}! 👋</h1>
         <p><a class="btn" href="/organizar/novo">+ Criar meu evento</a> <a class="btn" href="/organizar/checkin">Check-in na portaria</a></p>
         <p class="muted">Taxa VemProEvento: 10% só quando vende. Repasse em até 2 dias úteis após o evento.</p>
@@ -322,10 +425,12 @@ const server = http.createServer(async (req, res) => {
         const f = await parseBody(req);
         const cover = validCover(f.cover_data || f.cover_url);
         if (cover === null) return send(layout('Novo evento', '<p class="err">Capa inválida: usa foto JPG/PNG/WebP ou link https de imagem.</p><p><a href="/organizar/novo">Voltar</a></p>', user));
-        const ev = db.prepare('INSERT INTO events (owner_id,title,description,date,time,city,venue,cover) VALUES (?,?,?,?,?,?,?,?)')
+        const price = Number(String(f.price).replace(',', '.')) || 0;
+        if (price > 0 && price < MP_MIN_PAID) return send(layout('Novo evento', '<p class="err">Ingresso pago tem que ser R$ 1,00 ou mais — abaixo disso o Mercado Pago esconde o Pix. Ou coloca 0 (grátis).</p><p><a href="/organizar/novo">Voltar</a></p>', user));
+        const ev = await db.prepare('INSERT INTO events (owner_id,title,description,date,time,city,venue,cover) VALUES (?,?,?,?,?,?,?,?)')
           .run(user.id, f.title, f.description || '', f.date, f.time || '', f.city || '', f.venue || '', cover);
-        db.prepare('INSERT INTO ticket_types (event_id,name,price,qty) VALUES (?,?,?,?)')
-          .run(ev.lastInsertRowid, f.ticket_name || 'Ingresso', Number(String(f.price).replace(',', '.')) || 0, Number(f.qty) || 100);
+        await db.prepare('INSERT INTO ticket_types (event_id,name,price,qty) VALUES (?,?,?,?)')
+          .run(ev.lastInsertRowid, f.ticket_name || 'Ingresso', price, Number(f.qty) || 100);
         return redirect('/organizar');
       }
       return send(layout('Novo evento', `<h1>Criar evento</h1><form method="post" class="card">
@@ -337,7 +442,7 @@ const server = http.createServer(async (req, res) => {
         <label>Local<input name="venue"></label>
         ${coverFields()}
         <label>Nome do ingresso<input name="ticket_name" value="Ingresso"></label>
-        <label>Preço (0 = grátis)<input name="price" value="30,00"></label>
+        <label>Preço (0 = grátis; pago a partir de R$ 1,00 pro Pix aparecer)<input name="price" value="30,00"></label>
         <label>Quantidade<input name="qty" type="number" value="100"></label>
         <button>Publicar evento</button></form>`, user));
     }
@@ -345,9 +450,9 @@ const server = http.createServer(async (req, res) => {
     const editMatch = url.pathname.match(/^\/organizar\/editar\/(\d+)$/);
     if (editMatch) {
       if (!user) return redirect('/entrar');
-      const ev = db.prepare('SELECT * FROM events WHERE id=? AND owner_id=?').get(editMatch[1], user.id);
+      const ev = await db.prepare('SELECT * FROM events WHERE id=? AND owner_id=?').get(editMatch[1], user.id);
       if (!ev) return send(layout('Não achei', '<p>Evento não encontrado ou não é teu.</p>', user), 404);
-      const tt = db.prepare('SELECT * FROM ticket_types WHERE event_id=? ORDER BY id LIMIT 1').get(ev.id) || { name: 'Ingresso', price: 0, qty: 100 };
+      const tt = await db.prepare('SELECT * FROM ticket_types WHERE event_id=? ORDER BY id LIMIT 1').get(ev.id) || { name: 'Ingresso', price: 0, qty: 100 };
       if (req.method === 'POST') {
         const f = await parseBody(req);
         let cover = ev.cover || '';
@@ -355,10 +460,12 @@ const server = http.createServer(async (req, res) => {
           cover = validCover(f.cover_data || f.cover_url);
           if (cover === null) return send(layout('Editar evento', '<p class="err">Capa inválida: usa foto JPG/PNG/WebP ou link https de imagem.</p><p><a href="/organizar/editar/' + ev.id + '">Voltar</a></p>', user));
         } else if (f.remove_cover) cover = '';
-        db.prepare('UPDATE events SET title=?,description=?,date=?,time=?,city=?,venue=?,cover=? WHERE id=? AND owner_id=?')
+        const price = Number(String(f.price).replace(',', '.')) || 0;
+        if (price > 0 && price < MP_MIN_PAID) return send(layout('Editar evento', '<p class="err">Ingresso pago tem que ser R$ 1,00 ou mais — abaixo disso o Mercado Pago esconde o Pix. Ou coloca 0 (grátis).</p><p><a href="/organizar/editar/' + ev.id + '">Voltar</a></p>', user));
+        await db.prepare('UPDATE events SET title=?,description=?,date=?,time=?,city=?,venue=?,cover=? WHERE id=? AND owner_id=?')
           .run(f.title, f.description || '', f.date, f.time || '', f.city || '', f.venue || '', cover, ev.id, user.id);
-        if (tt.id) db.prepare('UPDATE ticket_types SET name=?,price=?,qty=? WHERE id=?')
-          .run(f.ticket_name || 'Ingresso', Number(String(f.price).replace(',', '.')) || 0, Number(f.qty) || 100, tt.id);
+        if (tt.id) await db.prepare('UPDATE ticket_types SET name=?,price=?,qty=? WHERE id=?')
+          .run(f.ticket_name || 'Ingresso', price, Number(f.qty) || 100, tt.id);
         return redirect('/organizar');
       }
       return send(layout('Editar evento', `<h1>Editar evento</h1><form method="post" class="card">
@@ -371,7 +478,7 @@ const server = http.createServer(async (req, res) => {
         ${coverFields(ev)}
         ${ev.cover ? '<label><input type="checkbox" name="remove_cover" value="1" style="width:auto"> Remover a capa atual</label>' : ''}
         <label>Nome do ingresso<input name="ticket_name" value="${esc(tt.name)}"></label>
-        <label>Preço (0 = grátis)<input name="price" value="${String(tt.price).replace('.', ',')}"></label>
+        <label>Preço (0 = grátis; pago a partir de R$ 1,00 pro Pix aparecer)<input name="price" value="${String(tt.price).replace('.', ',')}"></label>
         <label>Quantidade<input name="qty" type="number" value="${tt.qty}"></label>
         <button>Salvar alterações</button></form>
         <form method="post" action="/organizar/excluir/${ev.id}" onsubmit="return confirm('Excluir este evento? Não tem volta.')"><button class="btn-danger">Excluir evento</button></form>`, user));
@@ -380,18 +487,16 @@ const server = http.createServer(async (req, res) => {
     const delMatch = url.pathname.match(/^\/organizar\/excluir\/(\d+)$/);
     if (delMatch && req.method === 'POST') {
       if (!user) return redirect('/entrar');
-      const ev = db.prepare('SELECT * FROM events WHERE id=? AND owner_id=?').get(delMatch[1], user.id);
+      const ev = await db.prepare('SELECT * FROM events WHERE id=? AND owner_id=?').get(delMatch[1], user.id);
       if (!ev) return send(layout('Não achei', '<p>Evento não encontrado ou não é teu.</p>', user), 404);
-      const sold = db.prepare("SELECT COUNT(*) c FROM orders WHERE event_id=? AND status='confirmado'").get(ev.id).c;
+      const sold = Number((await db.prepare("SELECT COUNT(*) c FROM orders WHERE event_id=? AND status='confirmado'").get(ev.id)).c);
       if (sold > 0) return send(layout('Não excluiu', `<p class="err">Esse evento já tem ${sold} pedido(s) confirmado(s) — não dá pra excluir pra não sumir com ingresso de comprador.</p><p><a href="/organizar">Voltar</a></p>`, user));
-      db.exec('BEGIN');
-      try {
-        db.prepare('DELETE FROM tickets WHERE order_id IN (SELECT id FROM orders WHERE event_id=?)').run(ev.id);
-        db.prepare('DELETE FROM orders WHERE event_id=?').run(ev.id);
-        db.prepare('DELETE FROM ticket_types WHERE event_id=?').run(ev.id);
-        db.prepare('DELETE FROM events WHERE id=? AND owner_id=?').run(ev.id, user.id);
-        db.exec('COMMIT');
-      } catch (e) { db.exec('ROLLBACK'); throw e; }
+      await db.transaction(async tx => {
+        await tx.prepare('DELETE FROM tickets WHERE order_id IN (SELECT id FROM orders WHERE event_id=?)').run(ev.id);
+        await tx.prepare('DELETE FROM orders WHERE event_id=?').run(ev.id);
+        await tx.prepare('DELETE FROM ticket_types WHERE event_id=?').run(ev.id);
+        await tx.prepare('DELETE FROM events WHERE id=? AND owner_id=?').run(ev.id, user.id);
+      });
       return redirect('/organizar');
     }
 
@@ -400,13 +505,13 @@ const server = http.createServer(async (req, res) => {
       let msg = '';
       if (req.method === 'POST') {
         const f = await parseBody(req);
-        const t = db.prepare(`SELECT t.*, o.status, e.owner_id, e.title, o.buyer_name FROM tickets t
+        const t = await db.prepare(`SELECT t.*, o.status, e.owner_id, e.title, o.buyer_name FROM tickets t
           JOIN orders o ON o.id=t.order_id JOIN events e ON e.id=o.event_id WHERE t.code=?`).get((f.code || '').trim().toUpperCase());
         if (!t) msg = '<p class="err">Código não encontrado.</p>';
         else if (t.owner_id !== user.id) msg = '<p class="err">Esse ingresso não é de um evento teu.</p>';
         else if (t.status !== 'confirmado') msg = '<p class="err">Pagamento não confirmado — ingresso não liberado.</p>';
         else if (t.used) msg = `<p class="err">Já usado! (${esc(t.used_at || '')})</p>`;
-        else { db.prepare("UPDATE tickets SET used=1, used_at=datetime('now','localtime') WHERE id=?").run(t.id);
+        else { await db.prepare("UPDATE tickets SET used=1, used_at=? WHERE id=?").run(new Date().toISOString().slice(0, 19).replace('T', ' '), t.id);
                msg = `<p class="ok">✅ Pode entrar, ${esc(t.buyer_name)}! ${esc(t.ticket_type_name)} — ${esc(t.title)}</p>`; }
       }
       return send(layout('Check-in', `<h1>Check-in na portaria</h1>${msg}
@@ -421,4 +526,19 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log('VemProEvento no ar na porta ' + PORT + (MP_TOKEN ? ' (Mercado Pago conectado)' : ' (SEM MP_ACCESS_TOKEN)')));
+if (require.main === module) {
+  (async () => {
+  for (let attempt = 1; ; attempt++) {
+    try { await initDb(); break; }
+    catch (e) {
+      console.error(`Banco não conectou (tentativa ${attempt}):`, e.message);
+      if (attempt >= 5) process.exit(1);
+      await new Promise(r => setTimeout(r, 3000));
+    }
+  }
+  server.listen(PORT, () => console.log('VemProEvento no ar na porta ' + PORT
+    + (pool ? ' (Postgres externo)' : ' (SQLite local)')
+    + (MP_TOKEN ? ' (Mercado Pago conectado)' : ' (SEM MP_ACCESS_TOKEN)')));
+})();
+}
+module.exports = { buildPreferencePayload, MP_MIN_PAID, server, db };

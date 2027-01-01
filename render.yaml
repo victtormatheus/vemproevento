@@ -10,6 +10,8 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
+      - key: DATABASE_URL
+        sync: false # Postgres externo grátis (Neon): connection string completa, só no painel do Render
       - key: MP_ACCESS_TOKEN
         sync: false # cole o Access Token do Mercado Pago no painel do Render (nunca no código)
       - key: APP_URL
@@ -24,6 +26,6 @@ services:
         sync: false
       - key: SMTP_FROM
         sync: false
-# Banco: SQLite em arquivo (vemproevento.db). No plano grátis o disco é efêmero:
-# a cada deploy/reinício os dados podem zerar. Pra produção de verdade, migrar
-# pra Postgres (Render free expira em 30 dias; pago ~US$ 7/mês) — ver README.
+# Banco: Postgres externo via DATABASE_URL (Neon free recomendado — não zera
+# em deploy). Sem DATABASE_URL, cai pra SQLite local (só dev/teste; no Render
+# free o disco é efêmero e os dados zeram). Passo a passo no README.
