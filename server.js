@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS ticket_types (id INTEGER PRIMARY KEY, event_id INTEGE
 CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
 `);
+try { db.exec("ALTER TABLE events ADD COLUMN cover TEXT DEFAULT ''"); } catch {} // capa (data URL ou URL)
 
 // Evento de teste R$ 0,50 (só cria uma vez)
 if (!db.prepare("SELECT id FROM events WHERE title LIKE 'Evento de teste%'").get()) {
@@ -37,6 +38,44 @@ const code = p => p + '-' + crypto.randomBytes(3).toString('hex').toUpperCase().
 const hashPass = p => { const s = crypto.randomBytes(16).toString('hex'); return s + ':' + crypto.scryptSync(p, s, 32).toString('hex'); };
 const checkPass = (p, h) => { const [s, x] = h.split(':'); return crypto.timingSafeEqual(Buffer.from(x,'hex'), crypto.scryptSync(p, s, 32)); };
 
+const COVER_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+function validCover(v) {
+  v = String(v || '').trim();
+  if (!v) return '';
+  if (v.length > 2800000) return null; // ~2MB de imagem
+  if (COVER_RE.test(v)) return v;
+  if (/^https:\/\/[^\s"'<>]+$/.test(v) && v.length < 500) return v;
+  return null;
+}
+const coverEmoji = e => /parque|divers/i.test(e.title||'') ? '🎡' : /igreja|culto|confer/i.test((e.title||'')+(e.category||'')) ? '🙏' : /corrida|esporte|futebol/i.test((e.title||'')+(e.category||'')) ? '🏃' : /teatro|stand|comedy|comédia/i.test((e.title||'')+(e.category||'')) ? '🎭' : '🎟️';
+const coverHtml = (e, big) => e.cover
+  ? `<img class="cover${big ? ' cover-big' : ''}" src="${esc(e.cover)}" alt="Capa de ${esc(e.title)}">`
+  : `<div class="cover-default${big ? ' big' : ''}">${coverEmoji(e)}</div>`;
+const coverFields = (e = {}) => `
+        <label>Foto de capa do evento (do celular)<input type="file" id="cover_file" accept="image/jpeg,image/png,image/webp"></label>
+        <img id="cover_preview" class="cover" style="display:${e.cover ? 'block' : 'none'}" src="${esc(e.cover || '')}">
+        <input type="hidden" name="cover_data" id="cover_data" value="">
+        <label>…ou cola o link de uma imagem<input name="cover_url" placeholder="https://..." value="${e.cover && !e.cover.startsWith('data:') ? esc(e.cover) : ''}"></label>
+        <p class="muted">Sem foto, o site coloca uma capa colorida sozinho. A foto é reduzida automaticamente.</p>
+        <script>
+        document.getElementById('cover_file').addEventListener('change', function(ev){
+          var f = ev.target.files[0]; if(!f) return;
+          if(!/^image\/(jpeg|png|webp)$/.test(f.type)){ alert('Só imagem JPG, PNG ou WebP.'); ev.target.value=''; return; }
+          if(f.size > 12*1024*1024){ alert('Foto muito grande (máx. 12 MB).'); ev.target.value=''; return; }
+          var img = new Image();
+          img.onload = function(){
+            var max = 1200, sc = Math.min(1, max / Math.max(img.width, img.height));
+            var c = document.createElement('canvas');
+            c.width = Math.round(img.width*sc); c.height = Math.round(img.height*sc);
+            c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+            var d = c.toDataURL('image/jpeg',0.82);
+            document.getElementById('cover_data').value = d;
+            var pv = document.getElementById('cover_preview'); pv.src = d; pv.style.display='block';
+          };
+          img.src = URL.createObjectURL(f);
+        });
+        </script>`;
+
 function layout(title, body, user) {
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} — VemProEvento</title><style>
@@ -46,6 +85,11 @@ header a{color:#fff;text-decoration:none;font-weight:600}main{max-width:900px;ma
 input,textarea,select{width:100%;padding:11px;border:1px solid #ccc;border-radius:10px;margin:5px 0 13px;box-sizing:border-box;font-size:16px}
 button,.btn{background:#6d28d9;color:#fff;border:0;padding:13px 22px;border-radius:999px;font-size:16px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block}
 .err{color:#b91c1c;font-weight:600}.ok{color:#15803d;font-weight:600}.muted{color:#666}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #eee;text-align:left}
+.cover{width:100%;height:200px;object-fit:cover;border-radius:12px;display:block;margin-bottom:12px}
+.cover-big{height:300px}
+.cover-default{width:100%;height:200px;border-radius:12px;margin-bottom:12px;background:linear-gradient(135deg,#6d28d9,#db2777 60%,#f59e0b);display:flex;align-items:center;justify-content:center;font-size:72px}
+.cover-default.big{height:300px;font-size:110px}
+.btn-danger{background:#b91c1c}.btn-light{background:#ede9fe;color:#6d28d9}
 </style></head><body><header><a href="/" style="font-size:20px">🎟️ VemProEvento</a><a href="/">Explorar</a><a href="/meus-ingressos">Ingressos</a>
 ${user ? `<a href="/organizar">Organizar</a><a href="/sair">Sair (${esc(user.name)})</a>` : '<a href="/entrar">Entrar</a><a href="/criar-conta">Criar conta</a>'}
 </header><main>${body}</main></body></html>`;
@@ -110,7 +154,7 @@ async function mpCheckPayment(order) {
 
 function parseBody(req) {
   return new Promise(resolve => {
-    let b = ''; req.on('data', c => b += c); req.on('end', () => {
+    let b = ''; req.on('data', c => { b += c; if (b.length > 4000000) req.destroy(); }); req.on('end', () => {
       if ((req.headers['content-type'] || '').includes('application/json')) { try { return resolve(JSON.parse(b)); } catch { return resolve({}); } }
       resolve(Object.fromEntries(new URLSearchParams(b)));
     });
@@ -151,7 +195,7 @@ const server = http.createServer(async (req, res) => {
       const events = db.prepare('SELECT e.*, MIN(t.price) min_price FROM events e LEFT JOIN ticket_types t ON t.event_id=e.id WHERE e.title LIKE ? OR e.city LIKE ? GROUP BY e.id ORDER BY e.date').all('%'+q+'%', '%'+q+'%');
       return send(layout('Explorar', `<h1>Qual vai ser o próximo rolê?</h1>
         <form><input name="q" placeholder="Buscar evento, cidade ou local..." value="${esc(q)}"></form>
-        ${events.map(e => `<div class="card"><h2><a href="/evento/${e.id}">${esc(e.title)}</a></h2>
+        ${events.map(e => `<div class="card">${coverHtml(e)}<h2><a href="/evento/${e.id}">${esc(e.title)}</a></h2>
         <p class="muted">${esc(e.date)} ${esc(e.time)} · ${esc(e.venue)} · ${esc(e.city)}</p>
         <p>${e.min_price === 0 ? '<b>Grátis</b>' : 'a partir de <b>' + money(e.min_price) + '</b>'}</p></div>`).join('') || '<p>Nenhum evento ainda.</p>'}`, user));
     }
@@ -161,7 +205,7 @@ const server = http.createServer(async (req, res) => {
       const ev = db.prepare('SELECT * FROM events WHERE id=?').get(evMatch[1]);
       if (!ev) return send(layout('Não achei', '<p>Evento não encontrado.</p>', user), 404);
       const types = db.prepare('SELECT * FROM ticket_types WHERE event_id=?').all(ev.id);
-      return send(layout(ev.title, `<h1>${esc(ev.title)}</h1><p class="muted">${esc(ev.date)} ${esc(ev.time)} · ${esc(ev.venue)} · ${esc(ev.city)}</p>
+      return send(layout(ev.title, `${coverHtml(ev, true)}<h1>${esc(ev.title)}</h1><p class="muted">${esc(ev.date)} ${esc(ev.time)} · ${esc(ev.venue)} · ${esc(ev.city)}</p>
         <p>${esc(ev.description)}</p>
         <form method="post" action="/comprar/${ev.id}" class="card"><h3>Comprar ingresso</h3>
         ${types.map(t => `<label>${esc(t.name)} — ${t.price === 0 ? 'Grátis' : money(t.price)}<input type="number" name="qty_${t.id}" min="0" max="10" value="0"></label>`).join('')}
@@ -265,18 +309,21 @@ const server = http.createServer(async (req, res) => {
       return send(layout('Organizar', `<h1>Oi, ${esc(user.name)}! 👋</h1>
         <p><a class="btn" href="/organizar/novo">+ Criar meu evento</a> <a class="btn" href="/organizar/checkin">Check-in na portaria</a></p>
         <p class="muted">Taxa VemProEvento: 10% só quando vende. Repasse em até 2 dias úteis após o evento.</p>
-        ${events.map(e => `<div class="card"><h3>${esc(e.title)}</h3>
+        ${events.map(e => `<div class="card">${coverHtml(e)}<h3>${esc(e.title)}</h3>
           <p>${esc(e.date)} ${esc(e.time)} · ${esc(e.city)}</p>
           <p>Ingressos vendidos: <b>${e.sold}</b> · Bruto: <b>${money(e.gross)}</b> · Taxa: ${money(e.fees)} · Teu repasse: <b>${money(e.gross - e.fees)}</b></p>
-          <p><a href="/evento/${e.id}">Ver página pública</a></p></div>`).join('') || '<p>Nenhum evento ainda.</p>'}`, user));
+          <p><a href="/evento/${e.id}">Ver página pública</a> · <a href="/organizar/editar/${e.id}">Editar</a></p>
+          <form method="post" action="/organizar/excluir/${e.id}" onsubmit="return confirm('Excluir o evento ${esc(e.title)}? Não tem volta.')"><button class="btn-danger">Excluir evento</button></form></div>`).join('') || '<p>Nenhum evento ainda.</p>'}`, user));
     }
 
     if (url.pathname === '/organizar/novo') {
       if (!user) return redirect('/entrar');
       if (req.method === 'POST') {
         const f = await parseBody(req);
-        const ev = db.prepare('INSERT INTO events (owner_id,title,description,date,time,city,venue) VALUES (?,?,?,?,?,?,?)')
-          .run(user.id, f.title, f.description || '', f.date, f.time || '', f.city || '', f.venue || '');
+        const cover = validCover(f.cover_data || f.cover_url);
+        if (cover === null) return send(layout('Novo evento', '<p class="err">Capa inválida: usa foto JPG/PNG/WebP ou link https de imagem.</p><p><a href="/organizar/novo">Voltar</a></p>', user));
+        const ev = db.prepare('INSERT INTO events (owner_id,title,description,date,time,city,venue,cover) VALUES (?,?,?,?,?,?,?,?)')
+          .run(user.id, f.title, f.description || '', f.date, f.time || '', f.city || '', f.venue || '', cover);
         db.prepare('INSERT INTO ticket_types (event_id,name,price,qty) VALUES (?,?,?,?)')
           .run(ev.lastInsertRowid, f.ticket_name || 'Ingresso', Number(String(f.price).replace(',', '.')) || 0, Number(f.qty) || 100);
         return redirect('/organizar');
@@ -288,10 +335,64 @@ const server = http.createServer(async (req, res) => {
         <label>Hora<input name="time" type="time"></label>
         <label>Cidade<input name="city" value="Planaltina-DF"></label>
         <label>Local<input name="venue"></label>
+        ${coverFields()}
         <label>Nome do ingresso<input name="ticket_name" value="Ingresso"></label>
         <label>Preço (0 = grátis)<input name="price" value="30,00"></label>
         <label>Quantidade<input name="qty" type="number" value="100"></label>
         <button>Publicar evento</button></form>`, user));
+    }
+
+    const editMatch = url.pathname.match(/^\/organizar\/editar\/(\d+)$/);
+    if (editMatch) {
+      if (!user) return redirect('/entrar');
+      const ev = db.prepare('SELECT * FROM events WHERE id=? AND owner_id=?').get(editMatch[1], user.id);
+      if (!ev) return send(layout('Não achei', '<p>Evento não encontrado ou não é teu.</p>', user), 404);
+      const tt = db.prepare('SELECT * FROM ticket_types WHERE event_id=? ORDER BY id LIMIT 1').get(ev.id) || { name: 'Ingresso', price: 0, qty: 100 };
+      if (req.method === 'POST') {
+        const f = await parseBody(req);
+        let cover = ev.cover || '';
+        if (f.cover_data || f.cover_url) {
+          cover = validCover(f.cover_data || f.cover_url);
+          if (cover === null) return send(layout('Editar evento', '<p class="err">Capa inválida: usa foto JPG/PNG/WebP ou link https de imagem.</p><p><a href="/organizar/editar/' + ev.id + '">Voltar</a></p>', user));
+        } else if (f.remove_cover) cover = '';
+        db.prepare('UPDATE events SET title=?,description=?,date=?,time=?,city=?,venue=?,cover=? WHERE id=? AND owner_id=?')
+          .run(f.title, f.description || '', f.date, f.time || '', f.city || '', f.venue || '', cover, ev.id, user.id);
+        if (tt.id) db.prepare('UPDATE ticket_types SET name=?,price=?,qty=? WHERE id=?')
+          .run(f.ticket_name || 'Ingresso', Number(String(f.price).replace(',', '.')) || 0, Number(f.qty) || 100, tt.id);
+        return redirect('/organizar');
+      }
+      return send(layout('Editar evento', `<h1>Editar evento</h1><form method="post" class="card">
+        <label>Nome do evento<input name="title" required value="${esc(ev.title)}"></label>
+        <label>Descrição<textarea name="description">${esc(ev.description)}</textarea></label>
+        <label>Data<input name="date" type="date" required value="${esc(ev.date)}"></label>
+        <label>Hora<input name="time" type="time" value="${esc(ev.time)}"></label>
+        <label>Cidade<input name="city" value="${esc(ev.city)}"></label>
+        <label>Local<input name="venue" value="${esc(ev.venue)}"></label>
+        ${coverFields(ev)}
+        ${ev.cover ? '<label><input type="checkbox" name="remove_cover" value="1" style="width:auto"> Remover a capa atual</label>' : ''}
+        <label>Nome do ingresso<input name="ticket_name" value="${esc(tt.name)}"></label>
+        <label>Preço (0 = grátis)<input name="price" value="${String(tt.price).replace('.', ',')}"></label>
+        <label>Quantidade<input name="qty" type="number" value="${tt.qty}"></label>
+        <button>Salvar alterações</button></form>
+        <form method="post" action="/organizar/excluir/${ev.id}" onsubmit="return confirm('Excluir este evento? Não tem volta.')"><button class="btn-danger">Excluir evento</button></form>`, user));
+    }
+
+    const delMatch = url.pathname.match(/^\/organizar\/excluir\/(\d+)$/);
+    if (delMatch && req.method === 'POST') {
+      if (!user) return redirect('/entrar');
+      const ev = db.prepare('SELECT * FROM events WHERE id=? AND owner_id=?').get(delMatch[1], user.id);
+      if (!ev) return send(layout('Não achei', '<p>Evento não encontrado ou não é teu.</p>', user), 404);
+      const sold = db.prepare("SELECT COUNT(*) c FROM orders WHERE event_id=? AND status='confirmado'").get(ev.id).c;
+      if (sold > 0) return send(layout('Não excluiu', `<p class="err">Esse evento já tem ${sold} pedido(s) confirmado(s) — não dá pra excluir pra não sumir com ingresso de comprador.</p><p><a href="/organizar">Voltar</a></p>`, user));
+      db.exec('BEGIN');
+      try {
+        db.prepare('DELETE FROM tickets WHERE order_id IN (SELECT id FROM orders WHERE event_id=?)').run(ev.id);
+        db.prepare('DELETE FROM orders WHERE event_id=?').run(ev.id);
+        db.prepare('DELETE FROM ticket_types WHERE event_id=?').run(ev.id);
+        db.prepare('DELETE FROM events WHERE id=? AND owner_id=?').run(ev.id, user.id);
+        db.exec('COMMIT');
+      } catch (e) { db.exec('ROLLBACK'); throw e; }
+      return redirect('/organizar');
     }
 
     if (url.pathname === '/organizar/checkin') {
