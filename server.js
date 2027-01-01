@@ -715,18 +715,18 @@ const DDL = pool ? `
 CREATE TABLE IF NOT EXISTS accounts (id SERIAL PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS password_resets (id SERIAL PRIMARY KEY, account_id INTEGER, code_hash TEXT, expires_ms BIGINT, created_ms BIGINT, attempts INTEGER DEFAULT 0, used INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS events (id SERIAL PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
+CREATE TABLE IF NOT EXISTS events (id SERIAL PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', post_event_text TEXT DEFAULT '', post_event_url TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
 CREATE TABLE IF NOT EXISTS ticket_types (id SERIAL PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER, sort_order INTEGER DEFAULT 0, starts_at TEXT DEFAULT '', ends_at TEXT DEFAULT '');
-CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, refunded_at TEXT DEFAULT '', mp_refund_id TEXT DEFAULT '', refund_email_sent INTEGER DEFAULT 0, refund_requested_at TEXT DEFAULT '', refund_request_reason TEXT DEFAULT '', refund_request_status TEXT DEFAULT '', refund_decided_at TEXT DEFAULT '', refund_request_email_sent INTEGER DEFAULT 0, refund_refused_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
-CREATE TABLE IF NOT EXISTS tickets (id SERIAL PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, ticket_type_id INTEGER DEFAULT 0, used INTEGER DEFAULT 0, used_at TEXT);
+CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, refunded_at TEXT DEFAULT '', mp_refund_id TEXT DEFAULT '', refund_email_sent INTEGER DEFAULT 0, refund_requested_at TEXT DEFAULT '', refund_request_reason TEXT DEFAULT '', refund_request_status TEXT DEFAULT '', refund_decided_at TEXT DEFAULT '', refund_request_email_sent INTEGER DEFAULT 0, refund_refused_email_sent INTEGER DEFAULT 0, coupon_id INTEGER DEFAULT 0, coupon_code TEXT DEFAULT '', subtotal REAL DEFAULT 0, discount REAL DEFAULT 0, reminder_email_sent INTEGER DEFAULT 0, reminder_claim TEXT DEFAULT '', reminder_claimed_at TEXT DEFAULT '', post_event_email_sent INTEGER DEFAULT 0, post_event_claim TEXT DEFAULT '', post_event_claimed_at TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
+CREATE TABLE IF NOT EXISTS tickets (id SERIAL PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, ticket_type_id INTEGER DEFAULT 0, participant_name TEXT DEFAULT '', used INTEGER DEFAULT 0, used_at TEXT);
 ` : `
 CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS password_resets (id INTEGER PRIMARY KEY, account_id INTEGER, code_hash TEXT, expires_ms INTEGER, created_ms INTEGER, attempts INTEGER DEFAULT 0, used INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', post_event_text TEXT DEFAULT '', post_event_url TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS ticket_types (id INTEGER PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER, sort_order INTEGER DEFAULT 0, starts_at TEXT DEFAULT '', ends_at TEXT DEFAULT '');
-CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, refunded_at TEXT DEFAULT '', mp_refund_id TEXT DEFAULT '', refund_email_sent INTEGER DEFAULT 0, refund_requested_at TEXT DEFAULT '', refund_request_reason TEXT DEFAULT '', refund_request_status TEXT DEFAULT '', refund_decided_at TEXT DEFAULT '', refund_request_email_sent INTEGER DEFAULT 0, refund_refused_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, ticket_type_id INTEGER DEFAULT 0, used INTEGER DEFAULT 0, used_at TEXT);
+CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, refunded_at TEXT DEFAULT '', mp_refund_id TEXT DEFAULT '', refund_email_sent INTEGER DEFAULT 0, refund_requested_at TEXT DEFAULT '', refund_request_reason TEXT DEFAULT '', refund_request_status TEXT DEFAULT '', refund_decided_at TEXT DEFAULT '', refund_request_email_sent INTEGER DEFAULT 0, refund_refused_email_sent INTEGER DEFAULT 0, coupon_id INTEGER DEFAULT 0, coupon_code TEXT DEFAULT '', subtotal REAL DEFAULT 0, discount REAL DEFAULT 0, reminder_email_sent INTEGER DEFAULT 0, reminder_claim TEXT DEFAULT '', reminder_claimed_at TEXT DEFAULT '', post_event_email_sent INTEGER DEFAULT 0, post_event_claim TEXT DEFAULT '', post_event_claimed_at TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, ticket_type_id INTEGER DEFAULT 0, participant_name TEXT DEFAULT '', used INTEGER DEFAULT 0, used_at TEXT);
 `;
 
 async function initDb() {
@@ -796,6 +796,37 @@ async function initDb() {
       ? `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${col} ${type}`
       : `ALTER TABLE ${table} ADD COLUMN ${col} ${type}`); } catch {}
   }
+  // Cupons, ingresso com nome, lembrete da véspera e pós-evento:
+  // - coupons: cupom do organizador por evento (percentual ou valor
+  //   fixo no pedido; 100% = cortesia). max_uses = limite de
+  //   INGRESSOS com o cupom (0 = sem limite); expires_at ISO UTC
+  //   ('' = sem validade); active=0 desativa sem apagar o histórico.
+  // - orders.coupon_*/subtotal/discount: o que foi aplicado na compra
+  //   (relatório por cupom sai daqui, sem depender do cupom atual).
+  // - orders.reminder_*/post_event_*: marca de envio dos e-mails
+  //   automáticos (0 = não enviado, 2 = envio em andamento com
+  //   claim, 1 = enviado) — é o que impede duplicar.
+  // - tickets.participant_name: nome de quem vai usar cada ingresso.
+  // - events.post_event_text/url: recado/link do próximo evento que
+  //   o organizador quer no e-mail pós-evento (opcional).
+  await db.exec(pool ? `
+CREATE TABLE IF NOT EXISTS coupons (id SERIAL PRIMARY KEY, event_id INTEGER, code TEXT, kind TEXT DEFAULT 'percent', value REAL DEFAULT 0, max_uses INTEGER DEFAULT 0, expires_at TEXT DEFAULT '', active INTEGER DEFAULT 1, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));`
+  : `
+CREATE TABLE IF NOT EXISTS coupons (id INTEGER PRIMARY KEY, event_id INTEGER, code TEXT, kind TEXT DEFAULT 'percent', value REAL DEFAULT 0, max_uses INTEGER DEFAULT 0, expires_at TEXT DEFAULT '', active INTEGER DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);`);
+  try { await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS coupons_event_code ON coupons(event_id, code)'); } catch {}
+  for (const [table, col, type] of [
+      ['events', 'post_event_text', "TEXT DEFAULT ''"], ['events', 'post_event_url', "TEXT DEFAULT ''"],
+      ['tickets', 'participant_name', "TEXT DEFAULT ''"],
+      ['orders', 'coupon_id', 'INTEGER DEFAULT 0'], ['orders', 'coupon_code', "TEXT DEFAULT ''"],
+      ['orders', 'subtotal', 'REAL DEFAULT 0'], ['orders', 'discount', 'REAL DEFAULT 0'],
+      ['orders', 'reminder_email_sent', 'INTEGER DEFAULT 0'], ['orders', 'reminder_claim', "TEXT DEFAULT ''"],
+      ['orders', 'reminder_claimed_at', "TEXT DEFAULT ''"],
+      ['orders', 'post_event_email_sent', 'INTEGER DEFAULT 0'], ['orders', 'post_event_claim', "TEXT DEFAULT ''"],
+      ['orders', 'post_event_claimed_at', "TEXT DEFAULT ''"]]) {
+    try { await db.exec(pool
+      ? `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${col} ${type}`
+      : `ALTER TABLE ${table} ADD COLUMN ${col} ${type}`); } catch {}
+  }
   // Repasses: 1 linha por evento (event_id UNIQUE = nunca repassa 2x).
   await db.exec(pool ? `
 CREATE TABLE IF NOT EXISTS payouts (id SERIAL PRIMARY KEY, event_id INTEGER UNIQUE, organizer_id INTEGER, amount REAL DEFAULT 0, gross REAL DEFAULT 0, fee REAL DEFAULT 0, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', status TEXT DEFAULT 'pendente', mp_payout_id TEXT DEFAULT '', mp_external_reference TEXT DEFAULT '', error TEXT DEFAULT '', attempts INTEGER DEFAULT 0, email_sent INTEGER DEFAULT 0, warn_email_sent INTEGER DEFAULT 0, owner_alert_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')), paid_at TEXT DEFAULT '');`
@@ -816,6 +847,7 @@ async function deleteEventCascade(tx, eventId) {
   await tx.prepare('DELETE FROM tickets WHERE order_id IN (SELECT id FROM orders WHERE event_id=?)').run(eventId);
   await tx.prepare('DELETE FROM orders WHERE event_id=?').run(eventId);
   await tx.prepare('DELETE FROM ticket_types WHERE event_id=?').run(eventId);
+  await tx.prepare('DELETE FROM coupons WHERE event_id=?').run(eventId);
   await tx.prepare('DELETE FROM payouts WHERE event_id=?').run(eventId);
   await tx.prepare('DELETE FROM events WHERE id=?').run(eventId);
 }
@@ -902,12 +934,12 @@ const lotFmtWhen = iso => {
 // 'vendendo' (é o lote atual), 'esgotado', 'encerrado' (passou a
 // data de virada), 'em-breve' (ainda não abriu) ou 'aguardando'
 // (tem vaga e janela aberta, mas um lote anterior ainda vende).
-async function lotsWithStatus(eventId, nowMs = lotNowMs()) {
-  const lots = await db.prepare(
+async function lotsWithStatus(eventId, nowMs = lotNowMs(), queryDb = db) {
+  const lots = await queryDb.prepare(
     'SELECT * FROM ticket_types WHERE event_id=? ORDER BY sort_order, id').all(eventId);
   if (!lots.length) return { lots: [], current: null, nextOpening: null };
   const holdCutoff = new Date(nowMs - LOT_HOLD_MS).toISOString().slice(0, 19).replace('T', ' ');
-  const counts = await db.prepare(
+  const counts = await queryDb.prepare(
     `SELECT t.ticket_type_id AS lot_id,
        SUM(CASE WHEN o.status='confirmado' THEN 1 ELSE 0 END) AS sold,
        SUM(CASE WHEN o.status='pendente' AND o.created_at >= ? THEN 1 ELSE 0 END) AS held
@@ -1046,6 +1078,144 @@ const money = v => 'R$ ' + Number(v).toFixed(2).replace('.', ',');
 const code = p => p + '-' + crypto.randomBytes(3).toString('hex').toUpperCase().slice(0,4) + '-' + crypto.randomBytes(3).toString('hex').toUpperCase().slice(0,4);
 const hashPass = p => { const s = crypto.randomBytes(16).toString('hex'); return s + ':' + crypto.scryptSync(p, s, 32).toString('hex'); };
 const checkPass = (p, h) => { const [s, x] = h.split(':'); return crypto.timingSafeEqual(Buffer.from(x,'hex'), crypto.scryptSync(p, s, 32)); };
+
+// ---- Cupons de desconto / cortesia ----
+// O organizador cria cupom por evento: código, percentual OU valor
+// fixo (desconto no PEDIDO inteiro, não por ingresso), limite de
+// usos e validade opcionais. "Uso" = cada INGRESSO comprado com o
+// cupom (cupom de cortesia pra 10 pessoas = limite 10, mesmo que
+// saiam num pedido só). Cupom de 100% zera o pedido = cortesia,
+// confirma na hora sem Mercado Pago, igual evento grátis.
+// Uso contado do banco (pedido confirmado + pendente recente, a
+// mesma reserva de 35 min do lote): pendente velho libera o uso,
+// reembolsado devolve. A taxa de 10% incide sobre o valor PAGO
+// (depois do desconto) — cortesia não gera taxa nem repasse.
+const normalizeCouponCode = v => String(v || '').trim().toUpperCase().replace(/\s+/g, '');
+function parseCouponForm(f) {
+  const codeCoupon = normalizeCouponCode(f.coupon_code);
+  if (!/^[A-Z0-9][A-Z0-9_-]{2,29}$/.test(codeCoupon))
+    return { error: 'Código do cupom: de 3 a 30 letras/números (pode usar - e _), sem espaço. Ex.: PARCEIRO10, CORTESIA.' };
+  const kind = f.coupon_kind === 'fixed' ? 'fixed' : 'percent';
+  const value = Math.round((Number(String(f.coupon_value || '').replace(/\./g, '').replace(',', '.')) || 0) * 100) / 100;
+  if (kind === 'percent' && !(value > 0 && value <= 100))
+    return { error: 'Desconto em % tem que ser maior que 0 e no máximo 100 (100 = cortesia, ingresso grátis).' };
+  if (kind === 'fixed' && !(value > 0))
+    return { error: 'Desconto em R$ tem que ser maior que zero. Ex.: 10,00 tira R$ 10,00 do pedido.' };
+  const maxUsesRaw = String(f.coupon_max_uses ?? '').trim();
+  const max_uses = maxUsesRaw === '' ? 0 : Math.floor(Number(maxUsesRaw));
+  if (!(max_uses >= 0) || (maxUsesRaw !== '' && !(Number(maxUsesRaw) >= 1)))
+    return { error: 'Limite de usos: deixa em branco pra sem limite, ou coloca 1 ou mais (conta cada ingresso com o cupom).' };
+  const expires_at = lotDateToIso(f.coupon_expires);
+  if (expires_at === null) return { error: 'Validade do cupom inválida — confere a data/hora ou deixa em branco.' };
+  return { coupon: { code: codeCoupon, kind, value, max_uses, expires_at } };
+}
+const couponLabel = c => c.kind === 'percent'
+  ? (Number(c.value) >= 100 ? 'Cortesia (100%)' : `${String(c.value).replace('.', ',')}% de desconto`)
+  : `${money(c.value)} de desconto no pedido`;
+// Quantos ingressos já usaram o cupom (confirmado + pendente na
+// janela de reserva). queryDb = transação da compra, quando houver.
+async function couponUses(couponId, nowMs = lotNowMs(), queryDb = db) {
+  const holdCutoff = new Date(nowMs - LOT_HOLD_MS).toISOString().slice(0, 19).replace('T', ' ');
+  const row = await queryDb.prepare(
+    `SELECT COUNT(*) AS c FROM tickets t JOIN orders o ON o.id=t.order_id
+     WHERE o.coupon_id=? AND (o.status='confirmado'
+       OR (o.status='pendente' AND o.created_at >= ?))`).get(couponId, holdCutoff);
+  return Number(row?.c || 0);
+}
+// Valida o cupom digitado na compra e calcula o desconto.
+// Devolve { coupon, discount, total } ou { error } em português.
+async function applyCoupon(eventId, rawCode, subtotal, qty, nowMs = lotNowMs(), queryDb = db) {
+  const codeCoupon = normalizeCouponCode(rawCode);
+  if (!codeCoupon) return { coupon: null, discount: 0, total: subtotal };
+  const coupon = await queryDb.prepare(
+    'SELECT * FROM coupons WHERE event_id=? AND code=?').get(eventId, codeCoupon);
+  if (!coupon) return { error: `Cupom "${codeCoupon}" não existe pra esse evento. Confere o código ou compra sem cupom.` };
+  if (Number(coupon.active) !== 1) return { error: `O cupom "${codeCoupon}" foi desativado pelo organizador.` };
+  if (coupon.expires_at && nowMs > Date.parse(coupon.expires_at))
+    return { error: `O cupom "${codeCoupon}" venceu em ${lotFmtWhen(coupon.expires_at)}.` };
+  if (Number(coupon.max_uses) > 0) {
+    const used = await couponUses(coupon.id, nowMs, queryDb);
+    const left = Number(coupon.max_uses) - used;
+    if (left <= 0) return { error: `O cupom "${codeCoupon}" já atingiu o limite de usos.` };
+    if (qty > left) return { error: left === 1
+      ? `O cupom "${codeCoupon}" só tem mais 1 uso. Diminui a quantidade pra 1 ou compra sem cupom.`
+      : `O cupom "${codeCoupon}" só tem mais ${left} usos. Diminui a quantidade ou compra sem cupom.` };
+  }
+  const rawDiscount = coupon.kind === 'percent'
+    ? subtotal * Math.min(100, Number(coupon.value)) / 100
+    : Math.min(Number(coupon.value), subtotal);
+  const discount = Math.min(subtotal, Math.round(rawDiscount * 100) / 100);
+  const total = Math.round((subtotal - discount) * 100) / 100;
+  return { coupon, discount, total };
+}
+// Relatório de vendas por cupom (organizador): pedidos/ingressos
+// confirmados, valor sem desconto, desconto dado e valor pago.
+async function couponReport(eventId) {
+  const coupons = await db.prepare('SELECT * FROM coupons WHERE event_id=? ORDER BY id').all(eventId);
+  const rows = await db.prepare(
+    `SELECT o.coupon_id, COUNT(DISTINCT o.id) AS orders,
+       COUNT(t.id) AS tickets, COALESCE(SUM(o.subtotal),0) AS subtotal,
+       COALESCE(SUM(o.discount),0) AS discount, COALESCE(SUM(o.total),0) AS total
+     FROM orders o LEFT JOIN tickets t ON t.order_id=o.id
+     WHERE o.event_id=? AND o.status='confirmado' AND o.coupon_id > 0
+     GROUP BY o.coupon_id`).all(eventId);
+  // SUM(o.subtotal) com JOIN em tickets multiplicaria por ingresso;
+  // corrige dividindo pelos ingressos de cada pedido via subconsulta.
+  const orderRows = await db.prepare(
+    `SELECT coupon_id, COUNT(*) AS orders, COALESCE(SUM(subtotal),0) AS subtotal,
+       COALESCE(SUM(discount),0) AS discount, COALESCE(SUM(total),0) AS total
+     FROM orders WHERE event_id=? AND status='confirmado' AND coupon_id > 0
+     GROUP BY coupon_id`).all(eventId);
+  const byId = {};
+  for (const r of rows) byId[r.coupon_id] = { tickets: Number(r.tickets) || 0 };
+  for (const r of orderRows) Object.assign(byId[r.coupon_id] = byId[r.coupon_id] || {},
+    { orders: Number(r.orders) || 0, subtotal: Number(r.subtotal) || 0,
+      discount: Number(r.discount) || 0, total: Number(r.total) || 0 });
+  for (const c of coupons) {
+    const r = byId[c.id] || {};
+    c.report = { orders: r.orders || 0, tickets: r.tickets || 0,
+      subtotal: r.subtotal || 0, discount: r.discount || 0, total: r.total || 0 };
+    c.uses_now = await couponUses(c.id);
+  }
+  return coupons;
+}
+// Nomes dos participantes da compra (participant_name_0, _1, …).
+// Em branco não trava a compra: cai pro nome do comprador (1º) ou
+// "Convidado N de <comprador>" — ingresso antigo sem nome também
+// mostra o comprador nas telas (participantNameOf).
+function parseParticipantNames(form, qty, buyerName) {
+  const names = [];
+  for (let i = 0; i < qty; i++) {
+    const n = String(form['participant_name_' + i] || '').trim().slice(0, 80);
+    names.push(n || (i === 0 ? buyerName : `Convidado ${i + 1} de ${buyerName}`));
+  }
+  return names;
+}
+const participantNameOf = (ticket, order) =>
+  String(ticket?.participant_name || '').trim() || order?.buyer_name || ticket?.buyer_name || '';
+// Início do evento em ms (data + hora, fuso de Brasília). Sem hora
+// cadastrada, assume meio-dia só pra agendar os e-mails automáticos.
+function eventStartMs(ev) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ev?.date || ''));
+  if (!m) return null;
+  const time = /^\d{2}:\d{2}/.test(String(ev.time || '')) ? ev.time : '12:00';
+  const ms = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${time}:00-03:00`);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+// Recado pós-evento do organizador (texto/link do próximo evento).
+function parsePostEventForm(f) {
+  const text = String(f.post_event_text || '').trim().slice(0, 1000);
+  const url = String(f.post_event_url || '').trim();
+  if (url && !/^https?:\/\/[^\s"'<>]+$/.test(url))
+    return { error: 'Link do próximo evento inválido — cola o endereço completo, começando com https://, ou deixa em branco.' };
+  return { text, url };
+}
+const postEventFields = (ev = {}) => `
+        <h3 style="margin:18px 0 4px">💌 Depois do evento (opcional)</h3>
+        <p class="muted">Nas 24h depois do evento, quem foi recebe um obrigado automático e quem comprou e não foi recebe uma mensagem diferente. Se tu deixar um recado/link aqui, ele entra nos dois e-mails (ex.: próxima edição com primeiro lote).</p>
+        <label>Recado pro pós-evento<textarea name="post_event_text" maxlength="1000" placeholder="Ex.: A próxima edição já tem data! Quem foi garante o primeiro lote antes de todo mundo.">${esc(ev.post_event_text || '')}</textarea></label>
+        <label>Link do próximo evento<input name="post_event_url" placeholder="https://…" value="${esc(ev.post_event_url || '')}"></label>`;
 
 const COVER_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 function validCover(v) {
@@ -1420,7 +1590,9 @@ const fmtEventDate = (date, time) => {
 // cabeçalho nas cores da marca (roxo/rosa/laranja), evento, data, local,
 // QR Code grande (cid) e código de entrada. Layout em tabela + estilo
 // inline pra abrir bonito no Gmail e no celular.
-async function buildTicketEmail(order, ev, tickets, env = process.env) {
+// opts (lembrete da véspera reaproveita este e-mail com QR):
+// { subject, tagline, introHtml, introText, footerText }.
+async function buildTicketEmail(order, ev, tickets, env = process.env, opts = {}) {
   const attachments = [{
     filename: 'vemproevento.jpg', cid: 'logo@vemproevento',
     content: Buffer.from(LOGO_JPEG_BASE64, 'base64'), contentType: 'image/jpeg',
@@ -1437,6 +1609,7 @@ async function buildTicketEmail(order, ev, tickets, env = process.env) {
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:18px 0;border:2px dashed #db2777;border-radius:16px;background:#fdf7ff">
             <tr><td align="center" style="padding:22px 16px">
               <div style="font-size:13px;letter-spacing:2px;color:#db2777;font-weight:700;text-transform:uppercase">${esc(tk.ticket_type_name)}</div>
+              <div style="font-size:19px;font-weight:800;color:#1c1530;margin-top:6px">${esc(participantNameOf(tk, order))}</div>
               <img src="cid:${cid}" width="260" height="260" alt="QR Code de entrada ${esc(tk.code)}" style="display:block;margin:14px auto;border-radius:12px">
               <div style="font-family:'Courier New',monospace;font-size:24px;font-weight:700;letter-spacing:3px;color:#1c1530">${esc(tk.code)}</div>
               <div style="font-size:13px;color:#666;margin-top:4px">Mostra esse QR Code na entrada</div>
@@ -1456,17 +1629,17 @@ async function buildTicketEmail(order, ev, tickets, env = process.env) {
   <tr><td align="center" style="background:#6d28d9;background:linear-gradient(135deg,#6d28d9 0%,#db2777 60%,#f59e0b 100%);padding:28px 20px 22px">
     <img src="cid:logo@vemproevento" width="150" height="150" alt="VemProEvento — Ingressos Online" style="display:block;margin:0 auto;border-radius:18px">
     <div style="color:#ffffff;font-size:30px;font-weight:800;margin-top:14px">VemProEvento</div>
-    <div style="color:#ffe9f4;font-size:15px;margin-top:2px">Ingressos online 🎟️ Teu ingresso chegou!</div>
+    <div style="color:#ffe9f4;font-size:15px;margin-top:2px">Ingressos online 🎟️ ${esc(opts.tagline || 'Teu ingresso chegou!')}</div>
   </td></tr>
   <tr><td style="padding:26px 28px 8px;color:#1c1530">
     <p style="margin:0 0 6px;font-size:16px">Oi, <b>${esc(order.buyer_name)}</b>! 👋</p>
-    <p style="margin:0;font-size:16px;line-height:1.5">Compra confirmada. Guarda esse e-mail: é ele que te coloca pra dentro do evento.</p>
+    <p style="margin:0;font-size:16px;line-height:1.5">${opts.introHtml || 'Compra confirmada. Guarda esse e-mail: é ele que te coloca pra dentro do evento.'}</p>
     <h1 style="margin:20px 0 10px;font-size:26px;line-height:1.25;color:#6d28d9">${esc(ev.title)}</h1>
     <p style="margin:0 0 4px;font-size:16px">📅 <b>${esc(when)}</b></p>
     ${where ? `<p style="margin:0;font-size:16px">📍 ${esc(where)}</p>` : ''}
     ${ticketBoxes.join('')}
     <p style="margin:6px 0;font-size:14px;line-height:1.55;color:#444">⚠️ Não compartilha o QR Code com ninguém: quem mostrar ele primeiro entra no teu lugar. Se o QR não abrir, fala o código de entrada na portaria.</p>
-    <p style="margin:14px 0 0;font-size:13px;color:#888">${esc(footerText || `Pedido ${order.code} · Total ${money(order.total)}`)}</p>
+    <p style="margin:14px 0 0;font-size:13px;color:#888">${esc(opts.footerText || `Pedido ${order.code} · Total ${money(order.total)}`)}</p>
   </td></tr>
   <tr><td align="center" style="background:#1c1530;padding:18px 20px">
     <div style="color:#ffffff;font-size:15px;font-weight:700">🎟️ VemProEvento</div>
@@ -1477,18 +1650,18 @@ async function buildTicketEmail(order, ev, tickets, env = process.env) {
 </body></html>`;
   const text = [
     `VemProEvento — Teu ingresso chegou!`, ``,
-    `Oi, ${order.buyer_name}! Compra confirmada.`, ``,
+    `Oi, ${order.buyer_name}! ${opts.introText || 'Compra confirmada.'}`, ``,
     ev.title, when, where, ``,
-    ...tickets.map(tk => `${tk.ticket_type_name} — código de entrada: ${tk.code}`),
+    ...tickets.map(tk => `${tk.ticket_type_name} — ${participantNameOf(tk, order)} — código de entrada: ${tk.code}`),
     ``, `Mostra o QR Code (na versão bonita desse e-mail) ou fala o código na entrada.`,
     `Não compartilha o código: quem usar primeiro entra no teu lugar.`,
-    ``, footerText || `Pedido ${order.code} · Total ${money(order.total)}`,
+    ``, opts.footerText || `Pedido ${order.code} · Total ${money(order.total)}`,
     `VemProEvento · Ingressos online · Planaltina-DF e região`,
   ].join('\n');
   return {
     from: { name: 'VemProEvento', address: env.SMTP_FROM || env.SMTP_USER },
     to: order.buyer_email,
-    subject: `🎟️ Teu ingresso — ${ev.title}`,
+    subject: opts.subject || `🎟️ Teu ingresso — ${ev.title}`,
     text, html, attachments,
   };
 }
@@ -1864,6 +2037,153 @@ async function resendPendingEmails(opts = {}) {
     if (result.checked) console.log(`reenvio de e-mail: ${result.sent} enviado(s), ${result.failed} falha(s)`);
   } catch (e) { console.error('reenvio de e-mail falhou:', e.message); }
   finally { resendingEmails = false; }
+  return result;
+}
+
+// ---- E-mails automáticos: lembrete da véspera + pós-evento ----
+// Lembrete: ~24h antes do início (janela: de 24h antes até 30 min
+// antes — quem compra dentro da janela recebe na próxima varredura;
+// quem compra colado no evento não recebe duplicado do e-mail do
+// ingresso). Vai com local, horário e o QR de cada ingresso (mesmo
+// e-mail do ingresso, texto de lembrete).
+// Pós-evento: entre 18h e 7 dias depois do início (dentro das 24h
+// seguintes, já com o check-in fechado): quem entrou (algum ingresso
+// usado) recebe obrigado; quem comprou e não foi recebe mensagem
+// diferente, sem bronca. O organizador pode deixar texto e/ou link
+// do próximo evento (events.post_event_text/url) — entra nos dois.
+// Sem duplicar: marca por pedido (0=não, 2=enviando com claim,
+// 1=enviado). A varredura "reserva" o pedido com UPDATE condicional
+// + token de claim antes de enviar; outra varredura/instância não
+// pega o mesmo pedido. Claim velho (>30 min, processo morreu no
+// meio) volta a ser tentado. Falha de SMTP devolve pra 0 e a
+// próxima varredura tenta de novo. Varre ao subir e a cada 10 min,
+// junto do reenvio de e-mails.
+const REMINDER_BEFORE_MS = 24 * 60 * 60 * 1000;
+const POST_EVENT_AFTER_MS = 18 * 60 * 60 * 1000;
+const POST_EVENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const EMAIL_CLAIM_STALE_MS = 30 * 60 * 1000;
+async function claimOrderEmail(orderId, kind, nowMs) {
+  const flag = kind === 'reminder' ? 'reminder_email_sent' : 'post_event_email_sent';
+  const claimCol = kind === 'reminder' ? 'reminder_claim' : 'post_event_claim';
+  const atCol = kind === 'reminder' ? 'reminder_claimed_at' : 'post_event_claimed_at';
+  const token = crypto.randomBytes(12).toString('hex');
+  const stamp = new Date(nowMs).toISOString();
+  const staleBefore = new Date(nowMs - EMAIL_CLAIM_STALE_MS).toISOString();
+  await db.prepare(`UPDATE orders SET ${flag}=2, ${claimCol}=?, ${atCol}=?
+    WHERE id=? AND (COALESCE(${flag},0)=0
+      OR (${flag}=2 AND COALESCE(${atCol},'') < ?))`).run(token, stamp, orderId, staleBefore);
+  const row = await db.prepare(`SELECT ${claimCol} AS claim FROM orders WHERE id=?`).get(orderId);
+  return row?.claim === token ? token : null;
+}
+async function finishOrderEmail(orderId, kind, token, ok) {
+  const flag = kind === 'reminder' ? 'reminder_email_sent' : 'post_event_email_sent';
+  const claimCol = kind === 'reminder' ? 'reminder_claim' : 'post_event_claim';
+  await db.prepare(`UPDATE orders SET ${flag}=?, ${claimCol}='' WHERE id=? AND ${claimCol}=?`)
+    .run(ok ? 1 : 0, orderId, token);
+}
+function buildPostEventEmail(order, ev, tickets, env = process.env) {
+  const used = tickets.filter(t => Number(t.used) === 1).length;
+  const went = used > 0;
+  const nextText = String(ev.post_event_text || '').trim();
+  const nextUrl = /^https?:\/\/[^\s"'<>]+$/.test(String(ev.post_event_url || '').trim())
+    ? String(ev.post_event_url).trim() : '';
+  const partial = went && used < tickets.length
+    ? ` (${used} de ${tickets.length} ingressos entraram)` : '';
+  const introHtml = went
+    ? `Obrigado por ter ido${partial}! Esperamos que tu tenha curtido. Conta pra gente o que achou — e já fica de olho na próxima edição.`
+    : `Sentimos tua falta por lá. Sem problema: fica pra próxima — e tu vai ser dos primeiros a saber quando abrir.`;
+  const introText = went
+    ? `Obrigado por ter ido${partial}! Esperamos que tu tenha curtido.`
+    : `Sentimos tua falta por lá. Sem problema: fica pra próxima.`;
+  return buildBrandNoticeEmail({
+    to: order.buyer_email,
+    subject: went ? `🎉 Obrigado por ter ido — ${ev.title}` : `🎟️ Sentimos tua falta — ${ev.title}`,
+    tagline: went ? 'Obrigado por ter ido!' : 'Sentimos tua falta',
+    greetingName: order.buyer_name,
+    introHtml, introText, order, ev, env,
+    extraHtml: nextText
+      ? `<p style="margin:16px 0 0;font-size:15px;line-height:1.55">${esc(nextText).replace(/\n/g, '<br>')}</p>` : '',
+    extraText: nextText ? [nextText] : [],
+    cta: nextUrl ? { label: 'Ver o próximo evento', url: nextUrl } : null,
+  });
+}
+let processingEventEmails = false;
+async function processEventEmails(opts = {}) {
+  const env = opts.env || process.env;
+  const nowMs = Number(opts.nowMs) || Date.now();
+  const result = { checked: 0, reminders: 0, postEvent: 0, failed: 0, skipped: '' };
+  if (!env.SMTP_HOST || !env.SMTP_USER || !env.SMTP_PASS) { result.skipped = 'sem-smtp'; return result; }
+  if (processingEventEmails) { result.skipped = 'ja-rodando'; return result; }
+  processingEventEmails = true;
+  try {
+    const orders = await db.prepare(
+      `SELECT o.*, e.title AS ev_title, e.date AS ev_date, e.time AS ev_time,
+         e.venue AS ev_venue, e.city AS ev_city,
+         e.post_event_text AS ev_post_text, e.post_event_url AS ev_post_url
+       FROM orders o JOIN events e ON e.id=o.event_id
+       WHERE o.status='confirmado'
+         AND (COALESCE(o.reminder_email_sent,0)<>1 OR COALESCE(o.post_event_email_sent,0)<>1)
+       ORDER BY o.id ASC LIMIT 200`).all();
+    for (const order of orders) {
+      const ev = { id: order.event_id, title: order.ev_title, date: order.ev_date,
+        time: order.ev_time, venue: order.ev_venue, city: order.ev_city,
+        post_event_text: order.ev_post_text, post_event_url: order.ev_post_url };
+      const start = eventStartMs(ev);
+      if (start === null) continue;
+      const dueReminder = Number(order.reminder_email_sent) !== 1
+        && nowMs >= start - REMINDER_BEFORE_MS && nowMs < start - 30 * 60 * 1000;
+      const duePost = Number(order.post_event_email_sent) !== 1
+        && nowMs >= start + POST_EVENT_AFTER_MS && nowMs <= start + POST_EVENT_WINDOW_MS;
+      // Evento já passou e o lembrete não saiu: marca pra não ficar
+      // varrendo esse pedido pra sempre (lembrete atrasado não serve).
+      if (Number(order.reminder_email_sent) !== 1 && nowMs >= start) {
+        await db.prepare('UPDATE orders SET reminder_email_sent=1 WHERE id=? AND COALESCE(reminder_email_sent,0)=0')
+          .run(order.id);
+      }
+      if (!dueReminder && !duePost) continue;
+      result.checked++;
+      const tickets = await db.prepare('SELECT * FROM tickets WHERE order_id=? ORDER BY id').all(order.id);
+      if (!tickets.length) continue;
+      if (dueReminder) {
+        const token = await claimOrderEmail(order.id, 'reminder', nowMs);
+        if (token) {
+          try {
+            const when = fmtEventDate(ev.date, ev.time);
+            const where = [ev.venue, ev.city].filter(Boolean).join(' · ');
+            await sendMailWithFallback(await buildTicketEmail(order, ev, tickets, env, {
+              subject: `⏰ É amanhã! — ${ev.title}`,
+              tagline: 'Lembrete do teu evento',
+              introHtml: `Passando pra lembrar: <b>${esc(ev.title)}</b> é <b>${esc(when)}</b>${where ? `, em <b>${esc(where)}</b>` : ''}. Teu ingresso tá aqui embaixo — mostra o QR Code na entrada, com o nome de quem vai usar cada um.`,
+              introText: `Lembrete: ${ev.title} é ${when}${where ? ', em ' + where : ''}. Teu ingresso tá aqui.`,
+              footerText: `Pedido ${order.code} · Lembrete automático da véspera`,
+            }), opts);
+            await finishOrderEmail(order.id, 'reminder', token, true);
+            result.reminders++;
+          } catch (e) {
+            console.error(`lembrete do pedido ${order.code} NÃO enviado: [${e.code || 'sem-código'}] ${e.message}`);
+            await finishOrderEmail(order.id, 'reminder', token, false);
+            result.failed++;
+          }
+        }
+      }
+      if (duePost) {
+        const token = await claimOrderEmail(order.id, 'post', nowMs);
+        if (token) {
+          try {
+            await sendMailWithFallback(buildPostEventEmail(order, ev, tickets, env), opts);
+            await finishOrderEmail(order.id, 'post', token, true);
+            result.postEvent++;
+          } catch (e) {
+            console.error(`pós-evento do pedido ${order.code} NÃO enviado: [${e.code || 'sem-código'}] ${e.message}`);
+            await finishOrderEmail(order.id, 'post', token, false);
+            result.failed++;
+          }
+        }
+      }
+    }
+    if (result.checked) console.log(`e-mails automáticos: ${result.reminders} lembrete(s), ${result.postEvent} pós-evento, ${result.failed} falha(s)`);
+  } catch (e) { console.error('e-mails automáticos falharam:', e.message); }
+  finally { processingEventEmails = false; }
   return result;
 }
 
@@ -2316,8 +2636,17 @@ async function confirmOrder(order) {
 // Mercado Pago tiver uma CHAVE PIX cadastrada; e compra de teste deve ser
 // feita como outro comprador (não logado na conta que recebe).
 function buildPreferencePayload(order, ev, items, baseUrl, opts = {}) {
+  // Com cupom, o total pago é menor que preço x quantidade: manda
+  // um item só com o total exato, senão o cartão cobraria o preço
+  // cheio do lote e o desconto sumia.
+  const itemsTotal = items.reduce((a, i) => a + Number(i.price) * i.qty, 0);
+  const orderTotal = Math.round(Number(order.total) * 100) / 100;
+  const mpItems = Math.abs(itemsTotal - orderTotal) > 0.005
+    ? [{ title: `${ev.title} — ${items.map(i => `${i.name} x${i.qty}`).join(', ')}${order.coupon_code ? ' (cupom ' + order.coupon_code + ')' : ''}`.slice(0, 250),
+        quantity: 1, unit_price: orderTotal, currency_id: 'BRL' }]
+    : items.map(i => ({ title: `${ev.title} — ${i.name}`, quantity: i.qty, unit_price: Number(i.price), currency_id: 'BRL' }));
   return {
-    items: items.map(i => ({ title: `${ev.title} — ${i.name}`, quantity: i.qty, unit_price: Number(i.price), currency_id: 'BRL' })),
+    items: mpItems,
     payer: { name: order.buyer_name, email: order.buyer_email },
     external_reference: order.code,
     binary_mode: false,
@@ -2763,6 +3092,139 @@ async function currentUser(req) {
   return user;
 }
 
+// ---- Check-in (online, offline e sincronização) ----
+// Validação atômica: o UPDATE só marca se ainda não foi usado —
+// duas leituras ao mesmo tempo (dois celulares online) não deixam
+// o mesmo ingresso entrar duas vezes; a segunda recebe "já usado".
+const ticketCodeHash = codeValue =>
+  crypto.createHash('sha256').update(String(codeValue || '').trim().toUpperCase()).digest('hex');
+const checkinStamp = ms => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+async function findTicketForCheckin(codeValue) {
+  return db.prepare(`SELECT t.*, o.status AS order_status, o.buyer_name, o.event_id,
+      e.owner_id, e.title AS event_title
+    FROM tickets t JOIN orders o ON o.id=t.order_id JOIN events e ON e.id=o.event_id
+    WHERE t.code=?`).get(String(codeValue || '').trim().toUpperCase());
+}
+function checkinResult(t, status, message) {
+  return { ok: status === 'ok', status, message,
+    ticket: t ? { code: t.code, participantName: participantNameOf(t, t),
+      buyerName: t.buyer_name, ticketType: t.ticket_type_name,
+      eventTitle: t.event_title, eventId: t.event_id,
+      usedAt: t.used_at || '' } : null };
+}
+async function validateTicketCode(user, rawCode, usedAtMs = Date.now()) {
+  const t = await findTicketForCheckin(rawCode);
+  if (!t) return checkinResult(null, 'nao-encontrado', 'Código não encontrado. Confere o código do ingresso.');
+  if (t.owner_id !== user.id) return checkinResult(t, 'outro-organizador', 'Esse ingresso não é de um evento teu.');
+  if (t.order_status === 'reembolsado') return checkinResult(t, 'reembolsado', 'Ingresso reembolsado — entrada não liberada.');
+  if (t.order_status !== 'confirmado') return checkinResult(t, 'nao-confirmado', 'Pagamento não confirmado — ingresso não liberado.');
+  if (Number(t.used) === 1) return checkinResult(t, 'ja-usado', `Já usado! (${t.used_at || ''})`);
+  const stamp = checkinStamp(usedAtMs);
+  await db.prepare('UPDATE tickets SET used=1, used_at=? WHERE id=? AND COALESCE(used,0)=0').run(stamp, t.id);
+  const fresh = await db.prepare('SELECT used, used_at FROM tickets WHERE id=?').get(t.id);
+  if (fresh.used_at !== stamp) { // outra portaria marcou primeiro
+    t.used_at = fresh.used_at;
+    return checkinResult(t, 'ja-usado', `Já usado! (${fresh.used_at || ''})`);
+  }
+  t.used = 1; t.used_at = stamp;
+  return checkinResult(t, 'ok', `Pode entrar, ${participantNameOf(t, t)}! ${t.ticket_type_name} — ${t.event_title}`);
+}
+// Lista pro modo offline: vai pro celular do organizador (localStorage).
+// Só o HASH de cada código, nunca o código puro — se a lista vazar,
+// ela não vira ingresso utilizável. O celular hasheia o QR lido e
+// compara. Inclui reembolsado/pendente pra portaria saber barrar.
+async function checkinListForEvent(user, eventId) {
+  const ev = await db.prepare('SELECT * FROM events WHERE id=? AND owner_id=?').get(eventId, user.id);
+  if (!ev) return null;
+  const rows = await db.prepare(`SELECT t.code, t.participant_name, t.ticket_type_name,
+      t.used, t.used_at, o.status AS order_status, o.buyer_name
+    FROM tickets t JOIN orders o ON o.id=t.order_id
+    WHERE o.event_id=? ORDER BY t.id`).all(ev.id);
+  return { event: { id: ev.id, title: ev.title, date: ev.date, time: ev.time },
+    generatedAt: new Date().toISOString(),
+    tickets: rows.map(t => ({ hash: ticketCodeHash(t.code),
+      participantName: participantNameOf(t, t), buyerName: t.buyer_name,
+      ticketType: t.ticket_type_name, orderStatus: t.order_status,
+      used: Number(t.used) === 1, usedAt: t.used_at || '' })) };
+}
+// Sincronização do offline: o celular manda o que validou sem
+// internet (hash + hora + id local). O servidor é a fonte da
+// verdade: marca quem ainda não entrou e devolve o resultado de
+// cada um — inclusive conflito (mesmo ingresso validado em outro
+// aparelho antes), pra portaria saber. Reenviar a mesma fila é
+// seguro: item já aplicado volta como já-usado com a mesma hora.
+async function syncOfflineCheckins(user, eventId, items) {
+  const ev = await db.prepare('SELECT * FROM events WHERE id=? AND owner_id=?').get(eventId, user.id);
+  if (!ev) return null;
+  const rows = await db.prepare(`SELECT t.*, o.status AS order_status, o.buyer_name, o.event_id,
+      e.owner_id, e.title AS event_title
+    FROM tickets t JOIN orders o ON o.id=t.order_id JOIN events e ON e.id=o.event_id
+    WHERE o.event_id=?`).all(ev.id);
+  const byHash = Object.fromEntries(rows.map(t => [ticketCodeHash(t.code), t]));
+  const results = [];
+  for (const item of (Array.isArray(items) ? items : []).slice(0, 500)) {
+    const hash = String(item?.hash || '');
+    const t = byHash[hash];
+    const base = { hash, clientId: String(item?.clientId || '') };
+    if (!t) { results.push({ ...base, status: 'nao-encontrado' }); continue; }
+    if (t.order_status === 'reembolsado') { results.push({ ...base, status: 'reembolsado' }); continue; }
+    if (t.order_status !== 'confirmado') { results.push({ ...base, status: 'nao-confirmado' }); continue; }
+    let usedMs = Date.parse(item?.usedAt || '');
+    if (!Number.isFinite(usedMs) || usedMs > Date.now() + 5 * 60 * 1000) usedMs = Date.now();
+    const stamp = checkinStamp(usedMs);
+    if (Number(t.used) === 1) {
+      results.push({ ...base, status: t.used_at === stamp ? 'ok' : 'ja-usado', usedAt: t.used_at || '' });
+      continue;
+    }
+    await db.prepare('UPDATE tickets SET used=1, used_at=? WHERE id=? AND COALESCE(used,0)=0').run(stamp, t.id);
+    const fresh = await db.prepare('SELECT used_at FROM tickets WHERE id=?').get(t.id);
+    t.used = 1; t.used_at = fresh.used_at;
+    results.push({ ...base, status: fresh.used_at === stamp ? 'ok' : 'ja-usado', usedAt: fresh.used_at || '' });
+  }
+  return { eventId: ev.id, results,
+    applied: results.filter(r => r.status === 'ok').length,
+    conflicts: results.filter(r => r.status === 'ja-usado').length };
+}
+// Service worker do check-in: guarda a página e o leitor de QR no
+// celular pra portaria abrir mesmo sem internet (a lista de
+// ingressos fica no localStorage, baixada pelo botão da página).
+const CHECKIN_SW = `
+var CACHE = 'vemproevento-checkin-v1';
+self.addEventListener('install', function(e){ self.skipWaiting(); });
+self.addEventListener('activate', function(e){
+  e.waitUntil(caches.keys().then(function(keys){
+    return Promise.all(keys.filter(function(k){ return k !== CACHE; })
+      .map(function(k){ return caches.delete(k); }));
+  }).then(function(){ return self.clients.claim(); }));
+});
+self.addEventListener('fetch', function(e){
+  var url = new URL(e.request.url);
+  if (e.request.method !== 'GET') return;
+  if (url.pathname === '/assets/jsqr-1.4.0.js') {
+    e.respondWith(caches.open(CACHE).then(function(cache){
+      return cache.match(e.request).then(function(hit){
+        return hit || fetch(e.request).then(function(res){
+          cache.put(e.request, res.clone()); return res;
+        });
+      });
+    }));
+    return;
+  }
+  if (url.pathname === '/organizar/checkin') {
+    // Rede primeiro (página fresca logada); sem rede, a cópia guardada.
+    e.respondWith(fetch(e.request).then(function(res){
+      var copy = res.clone();
+      caches.open(CACHE).then(function(cache){ cache.put('/organizar/checkin', copy); });
+      return res;
+    }).catch(function(){
+      return caches.match('/organizar/checkin').then(function(hit){
+        return hit || new Response('Sem internet e sem cópia da portaria neste celular. Conecta uma vez, abre o check-in e baixa a lista do evento.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      });
+    }));
+  }
+});
+`;
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const baseUrl = APP_URL || `https://${req.headers.host}`;
@@ -2776,6 +3238,41 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8',
         'Cache-Control': 'public, max-age=31536000, immutable' });
       return res.end(jsqrScript());
+    }
+
+    if (url.pathname === '/checkin-sw.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8',
+        'Service-Worker-Allowed': '/', 'Cache-Control': 'no-cache' });
+      return res.end(CHECKIN_SW);
+    }
+    // API do check-in (JSON): validar online, baixar lista offline e
+    // sincronizar a fila do offline. Sem sessão devolve 401 JSON —
+    // a página trata e cai pro modo offline se tiver lista baixada.
+    const checkinListMatch = url.pathname.match(/^\/organizar\/checkin\/lista\/(\d+)$/);
+    if (url.pathname === '/organizar/checkin/validar' || url.pathname === '/organizar/checkin/sincronizar' || checkinListMatch) {
+      const json = (obj, status = 200) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify(obj));
+      };
+      if (!user) return json({ ok: false, status: 'sem-sessao', message: 'Sessão expirada. Entra de novo pra validar online — ou usa o modo offline com a lista baixada.' }, 401);
+      if (checkinListMatch && req.method === 'GET') {
+        const list = await checkinListForEvent(user, Number(checkinListMatch[1]));
+        if (!list) return json({ ok: false, message: 'Evento não encontrado ou não é teu.' }, 404);
+        return json({ ok: true, ...list });
+      }
+      if (url.pathname === '/organizar/checkin/validar' && req.method === 'POST') {
+        const f = await parseBody(req);
+        const raw = String(f.code || '');
+        const m = raw.toUpperCase().match(/ING-[A-Z0-9]{4}-[A-Z0-9]{4}/);
+        return json(await validateTicketCode(user, m ? m[0] : raw));
+      }
+      if (url.pathname === '/organizar/checkin/sincronizar' && req.method === 'POST') {
+        const f = await parseBody(req);
+        const out = await syncOfflineCheckins(user, Number(f.eventId), f.items);
+        if (!out) return json({ ok: false, message: 'Evento não encontrado ou não é teu.' }, 404);
+        return json({ ok: true, ...out });
+      }
+      return json({ ok: false, message: 'Método não suportado.' }, 405);
     }
 
     if (url.pathname === '/webhook/mercadopago' && req.method === 'POST') {
@@ -2845,7 +3342,9 @@ const server = http.createServer(async (req, res) => {
         ${lots.map(l => `<p style="margin:6px 0"><b>${esc(l.name)}</b> — ${Number(l.price) === 0 ? 'Grátis' : money(l.price)} · ${lotStateLabel[l.state](l)}</p>`).join('')}
         <p class="muted">Quando um lote esgota ou chega a data de virada, o próximo assume automaticamente.</p></div>` : '';
       const buyHtml = current ? `<form method="post" action="/comprar/${ev.id}" class="card"><h3>Comprar ingresso</h3>
-        <label>${esc(current.name)} — ${Number(current.price) === 0 ? 'Grátis' : money(current.price)}${current.remaining <= 20 ? ` (só restam ${current.remaining})` : ''}<input type="number" name="qty" min="1" max="${Math.min(10, current.remaining)}" value="1"></label>
+        <label>${esc(current.name)} — ${Number(current.price) === 0 ? 'Grátis' : money(current.price)}${current.remaining <= 20 ? ` (só restam ${current.remaining})` : ''}<input type="number" name="qty" id="qty" min="1" max="${Math.min(10, current.remaining)}" value="1"></label>
+        <div id="participants"></div>
+        <label>Cupom de desconto (se tiver)<input name="coupon" placeholder="Ex.: PARCEIRO10" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
         <input type="hidden" name="lot_id" value="${current.id}">
         <label>Teu nome<input name="buyer_name" required value="${esc(user?.name || '')}"></label>
         <label>Teu e-mail (o ingresso vai pra ele)<input name="buyer_email" type="email" required value="${esc(user?.email || '')}"></label>
@@ -2853,7 +3352,29 @@ const server = http.createServer(async (req, res) => {
         <label class="payopt"><input type="radio" name="payment_method" value="pix" checked><b>Pix</b> — QR Code aqui na página, paga de qualquer banco</label>
         <label class="payopt"><input type="radio" name="payment_method" value="cartao"><b>Cartão</b> — continua na tela segura do Mercado Pago (dá pra parcelar)</label>
         <button>Ir pro pagamento</button>
-        <p class="muted">Evento grátis confirma na hora.</p></form>`
+        <p class="muted">Evento grátis (ou cupom de cortesia) confirma na hora.</p></form>
+        <script>
+        (function(){
+          var qty = document.getElementById('qty');
+          var box = document.getElementById('participants');
+          var buyer = document.querySelector('input[name=buyer_name]');
+          function render(){
+            var n = Math.max(1, Math.min(10, Number(qty.value) || 1));
+            var old = {};
+            box.querySelectorAll('input').forEach(function(el){ old[el.name] = el.value; });
+            var html = '<p class="muted" style="margin:4px 0">Nome de quem vai usar cada ingresso (vai impresso no ingresso e aparece na portaria):</p>';
+            for (var i = 0; i < n; i++) {
+              var v = old['participant_name_' + i] !== undefined ? old['participant_name_' + i]
+                : (i === 0 && buyer ? buyer.value : '');
+              html += '<label>Ingresso ' + (i + 1) + ' — nome<input name="participant_name_' + i + '" required maxlength="80" placeholder="Nome de quem vai" value="' + String(v).replace(/"/g, '&quot;') + '"></label>';
+            }
+            box.innerHTML = html;
+          }
+          qty.addEventListener('input', render);
+          qty.addEventListener('change', render);
+          render();
+        })();
+        </script>`
         : `<div class="card"><h3>Comprar ingresso</h3><p class="err">${nextOpening
             ? `As vendas do próximo lote (${esc(nextOpening.name)} — ${Number(nextOpening.price) === 0 ? 'Grátis' : money(nextOpening.price)}) abrem em <b>${lotFmtWhen(nextOpening.starts_at)}</b>.`
             : 'Ingressos esgotados pra esse evento.'}</p></div>`;
@@ -2883,7 +3404,12 @@ const server = http.createServer(async (req, res) => {
       try {
         reserved = await db.transaction(async tx => {
           if (pool) await tx.prepare('SELECT id FROM ticket_types WHERE event_id=? FOR UPDATE').all(ev.id);
-          const { current, nextOpening } = await lotsWithStatus(ev.id);
+          // Trava também a linha do cupom: duas compras ao mesmo
+          // tempo não furam o limite de usos dele.
+          const couponCodeWanted = normalizeCouponCode(form.coupon);
+          if (pool && couponCodeWanted)
+            await tx.prepare('SELECT id FROM coupons WHERE event_id=? AND code=? FOR UPDATE').all(ev.id, couponCodeWanted);
+          const { current, nextOpening } = await lotsWithStatus(ev.id, lotNowMs(), tx);
           if (!current) return { error: nextOpening
             ? `As vendas do próximo lote (${nextOpening.name}) abrem em ${lotFmtWhen(nextOpening.starts_at)}.`
             : 'Ingressos esgotados pra esse evento.' };
@@ -2893,16 +3419,23 @@ const server = http.createServer(async (req, res) => {
             return { error: current.remaining === 1
               ? `Só resta 1 ingresso no ${current.name}. Diminui a quantidade e tenta de novo.`
               : `Só restam ${current.remaining} ingressos no ${current.name}. Diminui a quantidade e tenta de novo.` };
-          const total = Math.round(Number(current.price) * qtyWanted * 100) / 100;
+          const subtotal = Math.round(Number(current.price) * qtyWanted * 100) / 100;
+          const applied = await applyCoupon(ev.id, form.coupon, subtotal, qtyWanted, lotNowMs(), tx);
+          if (applied.error) return { error: applied.error };
+          const total = applied.total;
           if (total > 0 && total < MP_MIN_PAID)
-            return { error: 'Compra paga abaixo de R$ 1,00 não libera o Pix no Mercado Pago. O organizador precisa ajustar o preço do ingresso pra R$ 1,00 ou mais (ou deixar grátis).' };
+            return { error: applied.coupon
+              ? `Com o cupom, o total ficou ${money(total)} — compra paga abaixo de R$ 1,00 não libera o Pix no Mercado Pago. Tira o cupom ou fala com o organizador.`
+              : 'Compra paga abaixo de R$ 1,00 não libera o Pix no Mercado Pago. O organizador precisa ajustar o preço do ingresso pra R$ 1,00 ou mais (ou deixar grátis).' };
           const method = form.payment_method === 'cartao' ? 'cartao' : 'pix';
           const orderCode = code('PED');
-          const ord = await tx.prepare('INSERT INTO orders (code,event_id,buyer_name,buyer_email,total,fee,payment_method) VALUES (?,?,?,?,?,?,?)')
-            .run(orderCode, ev.id, form.buyer_name.trim(), form.buyer_email.trim(), total, +(total * FEE).toFixed(2), total === 0 ? '' : method);
+          const ord = await tx.prepare('INSERT INTO orders (code,event_id,buyer_name,buyer_email,total,fee,payment_method,coupon_id,coupon_code,subtotal,discount) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+            .run(orderCode, ev.id, form.buyer_name.trim(), form.buyer_email.trim(), total, +(total * FEE).toFixed(2), total === 0 ? '' : method,
+              applied.coupon?.id || 0, applied.coupon?.code || '', subtotal, applied.discount);
+          const participantNames = parseParticipantNames(form, qtyWanted, form.buyer_name.trim());
           for (let n = 0; n < qtyWanted; n++)
-            await tx.prepare('INSERT INTO tickets (order_id,code,ticket_type_name,ticket_type_id) VALUES (?,?,?,?)')
-              .run(ord.lastInsertRowid, code('ING'), current.name, current.id);
+            await tx.prepare('INSERT INTO tickets (order_id,code,ticket_type_name,ticket_type_id,participant_name) VALUES (?,?,?,?,?)')
+              .run(ord.lastInsertRowid, code('ING'), current.name, current.id, participantNames[n]);
           return { orderId: ord.lastInsertRowid, orderCode, total, method, lot: current, qty: qtyWanted };
         });
       } catch (e) { console.error('comprar', ev.id, e.message); throw e; }
@@ -2983,12 +3516,12 @@ const server = http.createServer(async (req, res) => {
       const tickets = await db.prepare('SELECT * FROM tickets WHERE order_id=?').all(order.id);
       let body = `<h1>${order.status === 'confirmado' ? 'Ingresso garantido! 🎉' : order.status === 'reembolsado' ? 'Pedido reembolsado 💸' : 'Pedido aguardando pagamento'}</h1>
         <p>${esc(ev.title)} · ${esc(ev.date)} ${esc(ev.time)} · ${esc(ev.city)}</p>
-        <p class="muted">Pedido ${esc(order.code)} · ${money(order.total)}</p>`;
+        <p class="muted">Pedido ${esc(order.code)} · ${money(order.total)}${Number(order.discount) > 0 ? ` (de ${money(order.subtotal)} — cupom ${esc(order.coupon_code)} tirou ${money(order.discount)})` : ''}</p>`;
       if (order.status === 'reembolsado') {
         body += `<div class="card"><p>Esse pedido foi cancelado e ${Number(order.total) > 0 ? 'o valor foi devolvido pela mesma forma de pagamento (Pix volta pra conta de onde saiu; cartão volta pra fatura)' : 'os ingressos foram cancelados'}.</p>
         <p class="err">O QR Code e o código de entrada não valem mais.</p></div>`;
       } else if (order.status === 'confirmado') {
-        for (const t of tickets) body += `<div class="card"><b>${esc(t.ticket_type_name)}</b><br><img src="${await QRCode.toDataURL(t.code)}" width="220"><br>Código: <b>${esc(t.code)}</b>${t.used ? '<br><span class="err">Já usado</span>' : ''}</div>`;
+        for (const t of tickets) body += `<div class="card"><b>${esc(t.ticket_type_name)}</b> — ${esc(participantNameOf(t, order))}<br><img src="${await QRCode.toDataURL(t.code)}" width="220"><br>Código: <b>${esc(t.code)}</b>${t.used ? '<br><span class="err">Já usado</span>' : ''}</div>`;
         body += '<p>Mostra o QR Code na entrada. Também enviamos pro teu e-mail.</p>';
         body += refundRequestBlock(order, tickets.filter(t => t.used).length);
       } else if (order.payment_method === 'pix' && order.pix_qr_code && !pixExpired(order)) {
@@ -3152,7 +3685,7 @@ const server = http.createServer(async (req, res) => {
           <p>${esc(e.date)} ${esc(e.time)} · ${esc(e.city)}</p>
           <p>Ingressos vendidos: <b>${e.sold}</b> · Bruto: <b>${money(e.gross)}</b> · Taxa: ${money(e.fees)} · Teu repasse: <b>${money(e.gross - e.fees)}</b></p>
           ${repasseLine(e)}
-          <p><a href="/evento/${e.id}">Ver página pública</a> · <a href="/organizar/editar/${e.id}">Editar</a> · <a href="/organizar/pedidos/${e.id}">Pedidos e reembolsos</a></p>
+          <p><a href="/evento/${e.id}">Ver página pública</a> · <a href="/organizar/editar/${e.id}">Editar</a> · <a href="/organizar/pedidos/${e.id}">Pedidos e reembolsos</a> · <a href="/organizar/cupons/${e.id}">🎟️ Cupons e cortesias</a></p>
           <form method="post" action="/organizar/excluir/${e.id}" onsubmit="return confirm('Excluir o evento ${esc(e.title)}? Não tem volta.')"><button class="btn-danger">Excluir evento</button></form></div>`).join('') || '<p>Nenhum evento ainda.</p>'}`, user));
     }
 
@@ -3177,8 +3710,10 @@ const server = http.createServer(async (req, res) => {
         if (cover === null) return send(layout('Novo evento', '<p class="err">Capa inválida: usa foto JPG/PNG/WebP ou link https de imagem.</p><p><a href="/organizar/novo">Voltar</a></p>', user));
         const parsed = parseLotsForm(f);
         if (parsed.error) return send(layout('Novo evento', `<p class="err">${esc(parsed.error)}</p><p><a href="/organizar/novo">Voltar</a></p>`, user));
-        const ev = await db.prepare('INSERT INTO events (owner_id,title,description,date,time,city,venue,cover) VALUES (?,?,?,?,?,?,?,?)')
-          .run(user.id, f.title, f.description || '', f.date, f.time || '', f.city || '', f.venue || '', cover);
+        const post = parsePostEventForm(f);
+        if (post.error) return send(layout('Novo evento', `<p class="err">${esc(post.error)}</p><p><a href="/organizar/novo">Voltar</a></p>`, user));
+        const ev = await db.prepare('INSERT INTO events (owner_id,title,description,date,time,city,venue,cover,post_event_text,post_event_url) VALUES (?,?,?,?,?,?,?,?,?,?)')
+          .run(user.id, f.title, f.description || '', f.date, f.time || '', f.city || '', f.venue || '', cover, post.text, post.url);
         await saveLots(ev.lastInsertRowid, parsed.lots);
         return redirect('/organizar');
       }
@@ -3191,6 +3726,7 @@ const server = http.createServer(async (req, res) => {
         <label>Local<input name="venue"></label>
         ${coverFields()}
         ${lotsFields([{ name: 'Lote 1', price: 30, qty: 100 }])}
+        ${postEventFields()}
         <button>Publicar evento</button></form>`, user));
     }
 
@@ -3209,8 +3745,10 @@ const server = http.createServer(async (req, res) => {
         } else if (f.remove_cover) cover = '';
         const parsed = parseLotsForm(f);
         if (parsed.error) return send(layout('Editar evento', `<p class="err">${esc(parsed.error)}</p><p><a href="/organizar/editar/${ev.id}">Voltar</a></p>`, user));
-        await db.prepare('UPDATE events SET title=?,description=?,date=?,time=?,city=?,venue=?,cover=? WHERE id=? AND owner_id=?')
-          .run(f.title, f.description || '', f.date, f.time || '', f.city || '', f.venue || '', cover, ev.id, user.id);
+        const post = parsePostEventForm(f);
+        if (post.error) return send(layout('Editar evento', `<p class="err">${esc(post.error)}</p><p><a href="/organizar/editar/${ev.id}">Voltar</a></p>`, user));
+        await db.prepare('UPDATE events SET title=?,description=?,date=?,time=?,city=?,venue=?,cover=?,post_event_text=?,post_event_url=? WHERE id=? AND owner_id=?')
+          .run(f.title, f.description || '', f.date, f.time || '', f.city || '', f.venue || '', cover, post.text, post.url, ev.id, user.id);
         await saveLots(ev.id, parsed.lots);
         return redirect('/organizar');
       }
@@ -3227,6 +3765,7 @@ const server = http.createServer(async (req, res) => {
           ${currentLots.map(l => `<p style="margin:6px 0"><b>${esc(l.name)}</b> — ${Number(l.price) === 0 ? 'Grátis' : money(l.price)} · vendidos <b>${l.sold}</b>${l.held ? ` · reservados aguardando pagamento <b>${l.held}</b>` : ''} · restam <b>${l.remaining}</b> de ${l.qty} · ${{ 'vendendo': '<b style="color:#15803d">vendendo agora</b>', 'esgotado': '<span class="err">esgotado</span>', 'encerrado': 'encerrado (data de virada passou)', 'em-breve': 'abre em ' + lotFmtWhen(l.starts_at), 'aguardando': 'aguardando a vez' }[l.state]}${l.ends_at && l.state === 'vendendo' ? ` · vira em ${lotFmtWhen(l.ends_at)}` : ''}</p>`).join('')}
           <p class="muted">Lote com ingresso vendido não some nem encolhe abaixo do já vendido, mesmo se tu apagar a linha dele aqui embaixo.</p></div>` : ''}
         ${lotsFields(currentLots)}
+        ${postEventFields(ev)}
         <button>Salvar alterações</button></form>
         <form method="post" action="/organizar/excluir/${ev.id}" onsubmit="return confirm('Excluir este evento? Não tem volta.')"><button class="btn-danger">Excluir evento</button></form>`, user));
     }
@@ -3252,14 +3791,21 @@ const server = http.createServer(async (req, res) => {
         (SELECT COUNT(*) FROM tickets t WHERE t.order_id=o.id AND t.used=1) AS usados
         FROM orders o WHERE o.event_id=?
         ORDER BY o.id DESC`).all(ev.id);
+      const ticketRows = await db.prepare(
+        'SELECT t.order_id, t.participant_name, t.used FROM tickets t JOIN orders o ON o.id=t.order_id WHERE o.event_id=? ORDER BY t.id').all(ev.id);
+      const namesByOrder = {};
+      for (const t of ticketRows) (namesByOrder[t.order_id] = namesByOrder[t.order_id] || [])
+        .push(String(t.participant_name || '').trim());
       const statusLabel = { confirmado: '✅ Confirmado', pendente: '⏳ Aguardando pagamento', reembolsado: '💸 Reembolsado' };
       const methodLabel = o => !(Number(o.total) > 0) ? 'Grátis' : o.payment_method === 'cartao' ? 'Cartão' : 'Pix';
       return send(layout('Pedidos', `<h1>Pedidos — ${esc(ev.title)}</h1>
-        <p><a href="/organizar">← Voltar pro painel</a></p>
+        <p><a href="/organizar">← Voltar pro painel</a> · <a href="/organizar/cupons/${ev.id}">🎟️ Cupons e cortesias</a></p>
         <p class="muted">Reembolsar devolve o valor total pra quem comprou (Pix volta pra conta de quem pagou; cartão volta pra fatura), cancela os ingressos na hora e avisa o comprador por e-mail. Pedido reembolsado sai das contas de vendas/taxa/repasse. Não dá pra reembolsar ingresso já usado no check-in. Se o <b>comprador</b> pedir reembolso, ele acontece <b>automaticamente na hora</b>, sem a tua aprovação — tu só recebe o aviso por e-mail.</p>
         ${orders.map(o => `<div class="card">
           <b>${esc(o.buyer_name)}</b> · ${esc(o.buyer_email)}<br>
           Pedido ${esc(o.code)} · ${o.qtd} ingresso(s) · ${money(o.total)} (${methodLabel(o)}) · ${statusLabel[o.status] || esc(o.status)}
+          ${Number(o.discount) > 0 ? `<br><span class="muted">Cupom ${esc(o.coupon_code)}: de ${money(o.subtotal)} por ${money(o.total)} (desconto de ${money(o.discount)})</span>` : ''}
+          ${(namesByOrder[o.id] || []).some(Boolean) ? `<br><span class="muted">Quem vai: ${namesByOrder[o.id].map(n => esc(n || o.buyer_name)).join(', ')}</span>` : ''}
           ${o.status === 'reembolsado' && o.refunded_at ? `<br><span class="muted">Reembolsado em ${esc(o.refunded_at)}</span>` : ''}
           ${o.usados > 0 ? `<br><span class="muted">${o.usados} ingresso(s) já usado(s) no check-in</span>` : ''}
           ${o.status === 'reembolsado' && o.refund_requested_at ? `<br><span class="muted">💸 Reembolsado automaticamente a pedido do comprador em ${esc(o.refund_requested_at)}${o.refund_request_reason ? ` · Motivo: <i>“${esc(o.refund_request_reason)}”</i>` : ''}</span>` : ''}
@@ -3268,6 +3814,65 @@ const server = http.createServer(async (req, res) => {
             onsubmit="return confirm('Reembolsar ${money(o.total)} pra ${esc(o.buyer_name)} e cancelar os ingressos do pedido ${esc(o.code)}? O valor volta pela mesma forma de pagamento e não tem volta.')">
             <button class="btn-danger">Reembolsar</button></form>` : ''}
         </div>`).join('') || '<p>Nenhum pedido ainda nesse evento.</p>'}`, user));
+    }
+
+    const couponsMatch = url.pathname.match(/^\/organizar\/cupons\/(\d+)$/);
+    if (couponsMatch) {
+      if (!user) return redirect('/entrar');
+      const ev = await db.prepare('SELECT * FROM events WHERE id=? AND owner_id=?').get(couponsMatch[1], user.id);
+      if (!ev) return send(layout('Não achei', '<p>Evento não encontrado ou não é teu.</p>', user), 404);
+      let msg = '';
+      if (req.method === 'POST') {
+        const f = await parseBody(req);
+        const parsed = parseCouponForm(f);
+        if (parsed.error) msg = `<p class="err">${esc(parsed.error)}</p>`;
+        else {
+          const c = parsed.coupon;
+          const exists = await db.prepare('SELECT id FROM coupons WHERE event_id=? AND code=?').get(ev.id, c.code);
+          if (exists) msg = `<p class="err">Já existe um cupom "${esc(c.code)}" nesse evento. Usa outro código (ou reativa o antigo aqui embaixo).</p>`;
+          else {
+            await db.prepare('INSERT INTO coupons (event_id,code,kind,value,max_uses,expires_at,active) VALUES (?,?,?,?,?,?,1)')
+              .run(ev.id, c.code, c.kind, c.value, c.max_uses, c.expires_at);
+            msg = `<p class="ok">✅ Cupom <b>${esc(c.code)}</b> criado: ${esc(couponLabel(c))}. Passa o código pra quem tu quer — a pessoa digita na compra.</p>`;
+          }
+        }
+      }
+      const coupons = await couponReport(ev.id);
+      return send(layout('Cupons', `<h1>🎟️ Cupons — ${esc(ev.title)}</h1>
+        <p><a href="/organizar">← Voltar pro painel</a> · <a href="/organizar/pedidos/${ev.id}">Pedidos</a></p>
+        ${msg}
+        <form method="post" class="card"><h3 style="margin-top:0">Criar cupom</h3>
+          <label>Código (a pessoa digita na compra)<input name="coupon_code" required placeholder="Ex.: PARCEIRO10, CORTESIA, DIVULGADOR" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+          <label>Tipo de desconto<select name="coupon_kind">
+            <option value="percent">Percentual (%) — 100% = cortesia grátis</option>
+            <option value="fixed">Valor fixo (R$ no pedido inteiro)</option>
+          </select></label>
+          <label>Valor do desconto<input name="coupon_value" inputmode="decimal" required placeholder="Ex.: 10 (10%) ou 100 (cortesia) ou 15,00 (R$)"></label>
+          <label>Limite de usos (opcional — conta cada ingresso com o cupom)<input name="coupon_max_uses" type="number" min="1" placeholder="Ex.: 10 cortesias. Em branco = sem limite"></label>
+          <label>Validade (opcional)<input name="coupon_expires" type="datetime-local"></label>
+          <button>Criar cupom</button>
+          <p class="muted">Dica: um cupom pra cada parceiro/divulgador (ex.: LOJA10, RADIO10) — no relatório aqui embaixo tu vê exatamente quem trouxe venda. A taxa de 10% é só sobre o valor pago depois do desconto; cortesia não gera taxa.</p>
+        </form>
+        <h2>Cupons do evento (${coupons.length})</h2>
+        ${coupons.map(c => `<div class="card">
+          <b style="font-size:18px">${esc(c.code)}</b> · ${esc(couponLabel(c))}
+          ${Number(c.active) === 1 ? '' : ' · <span class="err">desativado</span>'}
+          <br><span class="muted">${Number(c.max_uses) > 0 ? `Usos: <b>${c.uses_now} de ${c.max_uses}</b>` : `Usos: <b>${c.uses_now}</b> (sem limite)`}${c.expires_at ? ` · vale até ${lotFmtWhen(c.expires_at)}` : ''}</span>
+          <br>Relatório (confirmados): <b>${c.report.orders} pedido(s)</b> · <b>${c.report.tickets} ingresso(s)</b> · sem desconto ${money(c.report.subtotal)} · desconto dado <b>${money(c.report.discount)}</b> · pago <b>${money(c.report.total)}</b>
+          <form method="post" action="/organizar/cupom/${c.id}/alternar" style="margin-top:10px">
+            <button class="btn-light">${Number(c.active) === 1 ? 'Desativar cupom' : 'Reativar cupom'}</button></form>
+        </div>`).join('') || '<p>Nenhum cupom ainda nesse evento.</p>'}`, user));
+    }
+
+    const couponToggleMatch = url.pathname.match(/^\/organizar\/cupom\/(\d+)\/alternar$/);
+    if (couponToggleMatch && req.method === 'POST') {
+      if (!user) return redirect('/entrar');
+      await parseBody(req);
+      const c = await db.prepare(`SELECT c.* FROM coupons c JOIN events e ON e.id=c.event_id
+        WHERE c.id=? AND e.owner_id=?`).get(couponToggleMatch[1], user.id);
+      if (!c) return send(layout('Não achei', '<p>Cupom não encontrado ou não é teu.</p>', user), 404);
+      await db.prepare('UPDATE coupons SET active=? WHERE id=?').run(Number(c.active) === 1 ? 0 : 1, c.id);
+      return redirect('/organizar/cupons/' + c.event_id);
     }
 
     const refundMatch = url.pathname.match(/^\/organizar\/reembolsar\/(\d+)$/);
@@ -3289,17 +3894,16 @@ const server = http.createServer(async (req, res) => {
       if (!user) return redirect('/entrar');
       let msg = '';
       if (req.method === 'POST') {
+        // Sem JS (ou JS falhou): valida do jeito antigo, recarregando.
         const f = await parseBody(req);
-        const t = await db.prepare(`SELECT t.*, o.status, e.owner_id, e.title, o.buyer_name FROM tickets t
-          JOIN orders o ON o.id=t.order_id JOIN events e ON e.id=o.event_id WHERE t.code=?`).get((f.code || '').trim().toUpperCase());
-        if (!t) msg = '<p class="err">Código não encontrado.</p>';
-        else if (t.owner_id !== user.id) msg = '<p class="err">Esse ingresso não é de um evento teu.</p>';
-        else if (t.status === 'reembolsado') msg = '<p class="err">Ingresso reembolsado — entrada não liberada.</p>';
-        else if (t.status !== 'confirmado') msg = '<p class="err">Pagamento não confirmado — ingresso não liberado.</p>';
-        else if (t.used) msg = `<p class="err">Já usado! (${esc(t.used_at || '')})</p>`;
-        else { await db.prepare("UPDATE tickets SET used=1, used_at=? WHERE id=?").run(new Date().toISOString().slice(0, 19).replace('T', ' '), t.id);
-               msg = `<p class="ok">✅ Pode entrar, ${esc(t.buyer_name)}! ${esc(t.ticket_type_name)} — ${esc(t.title)}</p>`; }
+        const raw = String(f.code || '');
+        const m = raw.toUpperCase().match(/ING-[A-Z0-9]{4}-[A-Z0-9]{4}/);
+        const r = await validateTicketCode(user, m ? m[0] : raw);
+        msg = `<p class="${r.ok ? 'ok' : 'err'}">${r.ok ? '✅ ' : ''}${esc(r.message)}</p>`;
       }
+      const myEvents = await db.prepare(
+        'SELECT id, title, date, time FROM events WHERE owner_id=? ORDER BY date, time, id').all(user.id);
+      const selectedEventId = Number(url.searchParams.get('evento')) || myEvents[0]?.id || 0;
       // Scanner de verdade na página: botão "Ativar câmera" (o toque é o
       // gesto que alguns Android exigem pra pedir a permissão), câmera
       // traseira (facingMode environment), leitura do QR no navegador
@@ -3307,7 +3911,12 @@ const server = http.createServer(async (req, res) => {
       // manual SEMPRE visível embaixo como alternativa. Erro de câmera
       // aparece na tela em português, com o que fazer — nunca falha calado.
       // Sem autofocus no campo: no celular ele abria o teclado por cima.
+      // Plano B sem internet: baixa a lista do evento pro celular
+      // (localStorage, só hash dos códigos), valida offline na hora e
+      // sincroniza a fila quando a rede voltar. A página em si fica
+      // guardada pelo service worker pra abrir sem internet.
       return send(layout('Check-in', `<h1>Check-in na portaria</h1>${msg}
+        <div id="result" aria-live="polite"></div>
         <div class="card">
           <p style="margin-top:0"><b>Escaneia o QR Code do ingresso</b> com a câmera do celular:</p>
           <video id="cam-video" playsinline muted autoplay
@@ -3320,6 +3929,17 @@ const server = http.createServer(async (req, res) => {
         <input name="code" id="code-input" placeholder="ING-XXXX-XXXX" required
           autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
         <button>Validar entrada</button></form>
+        <div class="card">
+          <h3 style="margin-top:0">📴 Plano B: check-in sem internet</h3>
+          <p class="muted">Antes do evento, com internet, baixa a lista de ingressos pro celular. Se a rede cair na portaria, a validação continua funcionando aqui mesmo — e sincroniza sozinha quando a internet voltar. Baixa de novo perto da abertura pra pegar as compras de última hora.</p>
+          <label>Evento da portaria<select id="offline-event">
+            ${myEvents.map(e => `<option value="${e.id}"${e.id === selectedEventId ? ' selected' : ''}>${esc(e.title)} — ${esc(e.date)} ${esc(e.time)}</option>`).join('') || '<option value="">Nenhum evento teu ainda</option>'}
+          </select></label>
+          <p><button type="button" id="offline-download" class="btn-light">⬇️ Baixar lista pro modo offline</button>
+          <button type="button" id="offline-sync" class="btn-light">🔄 Sincronizar agora</button></p>
+          <label style="display:block;margin:8px 0"><input type="checkbox" id="offline-force" style="width:auto"> Usar só o modo offline (ignorar a internet)</label>
+          <p id="offline-status" class="muted" aria-live="polite">Nenhuma lista baixada neste celular ainda.</p>
+        </div>
         <script src="/assets/jsqr-1.4.0.js"></script>
         <script>
         (function(){
@@ -3329,7 +3949,12 @@ const server = http.createServer(async (req, res) => {
           var erro = document.getElementById('cam-erro');
           var input = document.getElementById('code-input');
           var form = document.getElementById('code-form');
-          var stream = null, scanning = false, submitted = false, detector = null, lastTry = 0;
+          var resultBox = document.getElementById('result');
+          var eventSelect = document.getElementById('offline-event');
+          var offlineStatus = document.getElementById('offline-status');
+          var forceOffline = document.getElementById('offline-force');
+          var stream = null, scanning = false, detector = null, lastTry = 0;
+          var busy = false, lastCode = '', lastCodeAt = 0;
 
           function showError(texto){
             erro.textContent = texto;
@@ -3337,6 +3962,212 @@ const server = http.createServer(async (req, res) => {
             status.textContent = 'A câmera não abriu — mas dá pra digitar o código do ingresso aqui embaixo, funciona igual.';
           }
           function clearError(){ erro.style.display = 'none'; erro.textContent = ''; }
+          function showResult(ok, texto){
+            resultBox.innerHTML = '';
+            var p = document.createElement('p');
+            p.className = ok ? 'ok' : 'err';
+            p.style.fontSize = '19px';
+            p.textContent = (ok ? '✅ ' : '⛔ ') + texto;
+            resultBox.appendChild(p);
+            if (navigator.vibrate) navigator.vibrate(ok ? 80 : [60, 60, 60]);
+          }
+
+          // ---- Modo offline (lista no localStorage) ----
+          function storageKey(eventId){ return 'vemproevento-checkin-' + eventId; }
+          function loadList(eventId){
+            try {
+              var raw = localStorage.getItem(storageKey(eventId));
+              return raw ? JSON.parse(raw) : null;
+            } catch(e) { return null; }
+          }
+          function saveList(list){
+            try { localStorage.setItem(storageKey(list.event.id), JSON.stringify(list)); } catch(e) {}
+          }
+          function currentList(){
+            var id = Number(eventSelect.value);
+            return id ? loadList(id) : null;
+          }
+          function renderOfflineStatus(extra){
+            var list = currentList();
+            if (!list) {
+              offlineStatus.textContent = extra || 'Nenhuma lista baixada neste celular ainda.';
+              return;
+            }
+            var entered = list.tickets.filter(function(t){ return t.used; }).length;
+            var pending = (list.queue || []).length;
+            offlineStatus.textContent =
+              'Lista de "' + list.event.title + '" baixada em ' +
+              new Date(list.generatedAt).toLocaleString('pt-BR') + ': ' +
+              list.tickets.length + ' ingresso(s), ' + entered + ' já entraram' +
+              (pending ? ', ' + pending + ' aguardando sincronizar' : ', tudo sincronizado') +
+              (navigator.onLine ? '.' : ' — SEM INTERNET agora, validando offline.') +
+              (extra ? ' ' + extra : '');
+          }
+          function hashCode(codeValue){
+            var data = new TextEncoder().encode(String(codeValue).trim().toUpperCase());
+            return crypto.subtle.digest('SHA-256', data).then(function(buf){
+              return Array.from(new Uint8Array(buf)).map(function(b){
+                return b.toString(16).padStart(2, '0');
+              }).join('');
+            });
+          }
+          // Valida contra a lista baixada. Muta a lista (marca usado +
+          // fila de sincronização) e devolve o resultado pra tela.
+          function validateLocalData(list, hash, nowIso){
+            var t = null;
+            for (var i = 0; i < list.tickets.length; i++)
+              if (list.tickets[i].hash === hash) { t = list.tickets[i]; break; }
+            if (!t) return { ok: false, status: 'nao-encontrado',
+              message: 'Esse ingresso não está na lista baixada (pode ser de outro evento ou compra depois da baixa). Se tiver internet, desmarca o modo offline e tenta de novo.' };
+            if (t.orderStatus === 'reembolsado') return { ok: false, status: 'reembolsado',
+              message: 'Ingresso reembolsado — entrada não liberada.' };
+            if (t.orderStatus !== 'confirmado') return { ok: false, status: 'nao-confirmado',
+              message: 'Pagamento não confirmado — ingresso não liberado.' };
+            if (t.used) return { ok: false, status: 'ja-usado',
+              message: 'Já usado! (' + (t.usedAt || '') + ') — ' + t.participantName };
+            t.used = true;
+            t.usedAt = nowIso.slice(0, 19).replace('T', ' ');
+            list.queue = list.queue || [];
+            list.queue.push({ hash: hash, usedAt: nowIso,
+              clientId: Date.now() + '-' + Math.random().toString(36).slice(2, 8) });
+            return { ok: true, status: 'ok', offline: true,
+              message: 'Pode entrar, ' + t.participantName + '! ' + t.ticketType + ' — ' + list.event.title + ' (offline, sincroniza depois)' };
+          }
+          // Lista nova do servidor sem ressuscitar quem já entrou
+          // offline e ainda não sincronizou.
+          function mergeLists(oldList, newList){
+            if (!oldList || !oldList.queue || !oldList.queue.length) {
+              newList.queue = (oldList && oldList.queue) || [];
+              return newList;
+            }
+            var pendingByHash = {};
+            oldList.queue.forEach(function(q){ pendingByHash[q.hash] = q; });
+            newList.tickets.forEach(function(t){
+              var q = pendingByHash[t.hash];
+              if (q && !t.used) { t.used = true; t.usedAt = q.usedAt.slice(0, 19).replace('T', ' '); }
+            });
+            newList.queue = oldList.queue;
+            return newList;
+          }
+          window.VemCheckinOffline = { hashCode: hashCode,
+            validateLocalData: validateLocalData, mergeLists: mergeLists };
+
+          function validateOffline(codeValue){
+            var list = currentList();
+            if (!list) return Promise.resolve({ ok: false, status: 'sem-lista',
+              message: 'Sem internet e sem lista baixada neste celular. Conecta uma vez e toca em "Baixar lista pro modo offline" antes do evento.' });
+            if (!window.crypto || !crypto.subtle) return Promise.resolve({ ok: false, status: 'sem-cripto',
+              message: 'Este navegador não suporta o modo offline aqui. Usa o Chrome atualizado no Android (ou Safari atualizado no iPhone) pelo endereço https oficial.' });
+            return hashCode(codeValue).then(function(hash){
+              var r = validateLocalData(list, hash, new Date().toISOString());
+              saveList(list);
+              renderOfflineStatus();
+              return r;
+            });
+          }
+
+          function syncQueue(){
+            var list = currentList();
+            if (!list || !(list.queue || []).length) { renderOfflineStatus(); return Promise.resolve(); }
+            if (!navigator.onLine) { renderOfflineStatus(); return Promise.resolve(); }
+            return fetch('/organizar/checkin/sincronizar', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ eventId: list.event.id, items: list.queue })
+            }).then(function(res){ return res.json(); }).then(function(data){
+              if (!data.ok) { renderOfflineStatus(data.message || 'Não sincronizou agora.'); return; }
+              var doneIds = {};
+              var conflicts = 0;
+              (data.results || []).forEach(function(r){
+                doneIds[r.clientId] = r;
+                if (r.status === 'ja-usado') conflicts++;
+              });
+              list.queue = list.queue.filter(function(q){ return !doneIds[q.clientId]; });
+              saveList(list);
+              renderOfflineStatus('Sincronizado: ' + data.applied + ' entrada(s) confirmada(s)' +
+                (conflicts ? ', ' + conflicts + ' já tinha(m) entrado por outro aparelho (confere na portaria!)' : '') + '.');
+            }).catch(function(){ renderOfflineStatus('Sincronização falhou — a fila continua guardada neste celular.'); });
+          }
+
+          document.getElementById('offline-download').addEventListener('click', function(){
+            var id = Number(eventSelect.value);
+            if (!id) { renderOfflineStatus('Cria um evento primeiro.'); return; }
+            offlineStatus.textContent = 'Baixando a lista…';
+            fetch('/organizar/checkin/lista/' + id).then(function(res){ return res.json(); })
+              .then(function(data){
+                if (!data.ok) { renderOfflineStatus(data.message || 'Não baixou.'); return; }
+                var merged = mergeLists(loadList(id),
+                  { event: data.event, generatedAt: data.generatedAt, tickets: data.tickets, queue: [] });
+                saveList(merged);
+                renderOfflineStatus('Pronto: pode validar mesmo se a internet cair.');
+                syncQueue();
+              }).catch(function(){
+                renderOfflineStatus('Não consegui baixar (sem internet?). Tenta de novo conectado.');
+              });
+          });
+          document.getElementById('offline-sync').addEventListener('click', syncQueue);
+          eventSelect.addEventListener('change', renderOfflineStatus);
+          window.addEventListener('online', function(){ renderOfflineStatus(); syncQueue(); });
+          window.addEventListener('offline', renderOfflineStatus);
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('/checkin-sw.js', { scope: '/organizar/checkin' })
+              .catch(function(){});
+          }
+          renderOfflineStatus();
+          syncQueue();
+
+          // ---- Validação (online com queda pro offline) ----
+          function validate(codeValue){
+            var texto = String(codeValue || '').trim().toUpperCase();
+            var m = texto.match(/ING-[A-Z0-9]{4}-[A-Z0-9]{4}/);
+            var codeValue2 = m ? m[0] : texto;
+            if (!codeValue2 || busy) return Promise.resolve();
+            var now = Date.now();
+            if (codeValue2 === lastCode && now - lastCodeAt < 3000) return Promise.resolve();
+            lastCode = codeValue2; lastCodeAt = now;
+            busy = true;
+            var wasScanning = scanning;
+            scanning = false;
+            status.textContent = 'Validando ' + codeValue2 + '…';
+            function done(r){
+              busy = false;
+              showResult(r.ok, r.message);
+              status.textContent = stream
+                ? 'Aponta pro próximo QR Code.'
+                : 'Toca em Ativar câmera e aponta pro QR Code do ingresso.';
+              if (stream && wasScanning) { scanning = true; requestAnimationFrame(scanLoop); }
+            }
+            if (forceOffline.checked || !navigator.onLine) {
+              return validateOffline(codeValue2).then(done);
+            }
+            var ctrl = ('AbortController' in window) ? new AbortController() : null;
+            var timer = ctrl ? setTimeout(function(){ ctrl.abort(); }, 6000) : null;
+            return fetch('/organizar/checkin/validar', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ code: codeValue2 }),
+              signal: ctrl ? ctrl.signal : undefined
+            }).then(function(res){
+              if (timer) clearTimeout(timer);
+              return res.json();
+            }).then(function(data){
+              if (data.status === 'sem-sessao') {
+                return validateOffline(codeValue2).then(function(r){
+                  if (!r.ok && r.status === 'sem-lista') r.message = data.message;
+                  done(r);
+                });
+              }
+              done(data);
+            }).catch(function(){
+              if (timer) clearTimeout(timer);
+              return validateOffline(codeValue2).then(done);
+            });
+          }
+
+          form.addEventListener('submit', function(e){
+            e.preventDefault();
+            var v = input.value;
+            input.value = '';
+            validate(v);
+          });
 
           function errorText(e){
             var name = (e && e.name) || '';
@@ -3360,16 +4191,11 @@ const server = http.createServer(async (req, res) => {
           }
 
           function onCode(raw){
-            if (submitted) return;
+            if (busy) return;
             var texto = String(raw || '').trim().toUpperCase();
             var m = texto.match(/ING-[A-Z0-9]{4}-[A-Z0-9]{4}/);
-            var code = m ? m[0] : texto;
-            if (!code) return;
-            submitted = true;
-            stopCamera();
-            input.value = code;
-            status.textContent = 'QR Code lido: ' + code + ' — validando…';
-            form.submit();
+            if (!m && !texto) return;
+            validate(m ? m[0] : texto);
           }
 
           function scanLoop(now){
@@ -3623,6 +4449,11 @@ if (require.main === module) {
   resendPendingEmails().catch(e => console.error('reenvio de e-mail:', e.message));
   setInterval(() => resendPendingEmails().catch(e => console.error('reenvio de e-mail:', e.message)),
     Number(process.env.EMAIL_RESEND_INTERVAL_MS) || 10 * 60 * 1000).unref();
+  // Lembrete da véspera + pós-evento: mesma cadência de 10 min
+  // (janela de 24h/18h não precisa de precisão de minuto).
+  processEventEmails().catch(e => console.error('e-mails automáticos:', e.message));
+  setInterval(() => processEventEmails().catch(e => console.error('e-mails automáticos:', e.message)),
+    Number(process.env.EVENT_EMAIL_INTERVAL_MS) || 10 * 60 * 1000).unref();
   // Repasse automático (90% via Pix, 3 dias após o evento): varre ao
   // subir e a cada 1h. Sem MP_PAYOUT_PRIVATE_KEY/ativação do Payouts,
   // marca aguardando e avisa o dono — não tenta enviar sem assinatura.
@@ -3631,4 +4462,4 @@ if (require.main === module) {
     Number(process.env.PAYOUT_INTERVAL_MS) || 60 * 60 * 1000).unref();
 })();
 }
-module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundNoticeEmail, sendRefundNoticeEmail, requestRefund, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage, buildPasswordResetEmail, requestPasswordReset, resetPassword, forgotPage, resetPage, processPayouts, buildPayoutPayload, normalizePixKey, maskPixKey, payoutDueAt, signPayoutBody, buildPayoutPaidEmail, ownerEmail, isSiteOwner, markPayoutPaidManually, deleteEventCascade, cleanupOrphanTestEvents, validEmail, changeAccountEmail, jsqrScript, lotsWithStatus, parseLotsForm, saveLots, lotDateToIso, lotIsoToLocal, lotFmtWhen };
+module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundNoticeEmail, sendRefundNoticeEmail, requestRefund, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage, buildPasswordResetEmail, requestPasswordReset, resetPassword, forgotPage, resetPage, processPayouts, buildPayoutPayload, normalizePixKey, maskPixKey, payoutDueAt, signPayoutBody, buildPayoutPaidEmail, ownerEmail, isSiteOwner, markPayoutPaidManually, deleteEventCascade, cleanupOrphanTestEvents, validEmail, changeAccountEmail, jsqrScript, lotsWithStatus, parseLotsForm, saveLots, lotDateToIso, lotIsoToLocal, lotFmtWhen, normalizeCouponCode, parseCouponForm, couponLabel, couponUses, applyCoupon, couponReport, parseParticipantNames, participantNameOf, eventStartMs, parsePostEventForm, buildPostEventEmail, processEventEmails, ticketCodeHash, validateTicketCode, checkinListForEvent, syncOfflineCheckins };
