@@ -2,7 +2,8 @@
 // Env vars: PORT, MP_ACCESS_TOKEN, APP_URL, DATABASE_URL (Postgres externo; sem ela usa SQLite local),
 // SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM, DB_PATH,
 // MP_PAYOUT_PRIVATE_KEY (chave privada ed25519 do Payouts, só no Render),
-// OWNER_EMAIL (avisos de falha de repasse; sem ela usa o SMTP_FROM)
+// OWNER_EMAIL (e-mail da conta do dono: área /admin + avisos de repasse;
+// sem ela usa o SMTP_FROM)
 const http = require('node:http');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -202,6 +203,17 @@ const coverFields = (e = {}) => `
         });
         </script>`;
 
+// ---- Área do dono do site (admin) ----
+// O dono é a conta cujo e-mail é o OWNER_EMAIL (env var); sem ela, o
+// SMTP_FROM (o e-mail que o site usa pra enviar é o do dono). Só essa
+// conta vê o link Admin no menu e abre /admin — organizador/comprador
+// comum recebe 404, como se a página não existisse.
+const ownerEmail = (env = process.env) =>
+  String(env.OWNER_EMAIL || env.SMTP_FROM || '').trim().toLowerCase();
+const isSiteOwner = (user, env = process.env) =>
+  Boolean(user?.email) && ownerEmail(env) !== '' &&
+  String(user.email).trim().toLowerCase() === ownerEmail(env);
+
 function layout(title, body, user) {
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} — VemProEvento</title><style>
@@ -220,7 +232,7 @@ button,.btn{background:#6d28d9;color:#fff;border:0;padding:13px 22px;border-radi
 .payopt input{width:auto;margin:0 8px 0 0}.pixqr{width:260px;max-width:80vw;display:block;margin:14px auto}
 textarea.copy{font-size:13px;word-break:break-all}
 </style></head><body><header><a href="/" style="font-size:20px">🎟️ VemProEvento</a><a href="/">Explorar</a><a href="/meus-ingressos">Ingressos</a>
-${user ? `<a href="/organizar">Organizar</a><a href="/sair">Sair (${esc(user.name)})</a>` : '<a href="/entrar">Entrar</a><a href="/criar-conta">Criar conta</a>'}
+${user ? `${isSiteOwner(user) ? '<a href="/admin">👑 Admin</a>' : ''}<a href="/organizar">Organizar</a><a href="/sair">Sair (${esc(user.name)})</a>` : '<a href="/entrar">Entrar</a><a href="/criar-conta">Criar conta</a>'}
 </header><main>${body}</main></body></html>`;
 }
 
@@ -938,8 +950,8 @@ async function resendPendingEmails(opts = {}) {
   return result;
 }
 
-// ---- Repasse automático pro organizador (90% via Pix, 2 dias após o evento) ----
-// Pedido do dono: acabou o evento, deu 2 dias, os 90% do organizador caem
+// ---- Repasse automático pro organizador (90% via Pix, 3 dias após o evento) ----
+// Pedido do dono: acabou o evento, deu 3 dias (igual Sympla), os 90% do organizador caem
 // sozinhos na chave Pix dele; o VemProEvento fica com os 10% (a taxa já
 // separada em orders.fee). Varredura ao subir o servidor e a cada 1h.
 //
@@ -965,9 +977,9 @@ async function resendPendingEmails(opts = {}) {
 // /v1/payouts/{id}/transactions), nunca cria outro payout. Só depois de
 // rejeição definitiva é que uma nova tentativa (nova referência) é criada.
 // Reembolso depois do repasse: o pedido sai das contas, mas o dinheiro já
-// foi — por isso o repasse é 2 dias depois (janela pros reembolsos) e o
+// foi — por isso o repasse é 3 dias depois (janela pros reembolsos) e o
 // valor é recalculado a cada tentativa ainda não paga.
-const PAYOUT_DELAY_MS = 2 * 24 * 60 * 60 * 1000;
+const PAYOUT_DELAY_MS = 3 * 24 * 60 * 60 * 1000;
 const MP_PAYOUT_MIN = 1.00; // mínimo da API de Payouts por transação
 
 const PIX_KEY_TYPES = { CPF: 'CPF', CNPJ: 'CNPJ', EMAIL: 'E-mail', PHONE: 'Telefone', PIX_CODE: 'Chave aleatória' };
@@ -1030,7 +1042,7 @@ const maskPixKey = (type, key) => {
   return k.length <= 6 ? '•••' : k.slice(0, 3) + '•••' + k.slice(-3);
 };
 
-// Quando o repasse vence: data/hora do evento (fuso de Brasília) + 2 dias.
+// Quando o repasse vence: data/hora do evento (fuso de Brasília) + 3 dias.
 function payoutDueAt(ev) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ev.date || ''));
   if (!m) return null;
@@ -1042,6 +1054,7 @@ const fmtDayMonth = ms => {
   const d = new Date(ms - 3 * 3600000); // exibe no fuso de Brasília
   return String(d.getUTCDate()).padStart(2, '0') + '/' + String(d.getUTCMonth() + 1).padStart(2, '0');
 };
+const fmtDateBR = ms => fmtDayMonth(ms) + '/' + new Date(ms - 3 * 3600000).getUTCFullYear();
 const nowStamp = (now = Date.now()) => new Date(now - 3 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
 
 function buildPayoutPayload(ev, payout) {
@@ -1160,7 +1173,7 @@ async function processPayouts(opts = {}) {
       ORDER BY e.id ASC`).all();
     for (const ev of events) {
       const due = payoutDueAt(ev);
-      if (!due || due > now) continue; // ainda não deu 2 dias do evento
+      if (!due || due > now) continue; // ainda não deu 3 dias do evento
       const gross = Math.round(Number(ev.gross || 0) * 100) / 100;
       const fee = Math.round(Number(ev.fees || 0) * 100) / 100;
       const amount = Math.round((gross - fee) * 100) / 100;
@@ -1183,7 +1196,7 @@ async function processPayouts(opts = {}) {
         if (!payout || payout.status === 'pago') continue;
       }
       // Valor recalculado a cada tentativa não paga (reembolso que entrou
-      // na janela dos 2 dias sai da conta).
+      // na janela dos 3 dias sai da conta).
       payout.amount = amount; payout.gross = gross; payout.fee = fee;
 
       const failWith = async (status, error, alertKind) => {
@@ -1311,6 +1324,57 @@ async function settlePayoutTx(ev, organizer, payout, tx, httpStatus, opts, resul
   // status na resposta): aceito e a caminho — próxima varredura consulta.
   result.processing++;
   console.log(`repasse evento ${ev.id}: enviado ao Mercado Pago, aguardando confirmação (status ${st || 'sem status'})`);
+}
+
+// Repasse pago NA MÃO pelo dono (botão "Marcar como pago" no /admin),
+// enquanto a ativação do Payouts no Mercado Pago não sai: ele faz o Pix
+// por fora, marca aqui, fica registrado com data e o organizador recebe
+// o mesmo e-mail de "repasse caiu". Nunca duplica: evento já 'pago'
+// devolve ja-pago sem mexer em nada, e repasse 'processando' no MP não
+// pode ser marcado (o Pix automático pode cair — pagaria 2x).
+const markingPayoutPaid = new Set();
+async function markPayoutPaidManually(eventId, opts = {}) {
+  const id = Number(eventId);
+  if (!id) return { ok: false, error: 'Evento não encontrado.' };
+  if (markingPayoutPaid.has(id)) return { ok: false, error: 'Esse repasse já está sendo marcado como pago. Espera um instante e atualiza a página.' };
+  markingPayoutPaid.add(id);
+  try {
+    const ev = await db.prepare(`SELECT e.*, a.name AS organizer_name, a.email AS organizer_email,
+        a.pix_key AS organizer_pix_key, a.pix_key_type AS organizer_pix_key_type,
+        COALESCE(o.gross, 0) AS gross, COALESCE(o.fees, 0) AS fees
+      FROM events e LEFT JOIN accounts a ON a.id=e.owner_id
+      LEFT JOIN (SELECT event_id, SUM(total) AS gross, SUM(fee) AS fees FROM orders WHERE status='confirmado' GROUP BY event_id) o ON o.event_id=e.id
+      WHERE e.id=?`).get(id);
+    if (!ev) return { ok: false, error: 'Evento não encontrado.' };
+    if (!ev.owner_id) return { ok: false, error: 'Esse evento não tem organizador (evento de teste) — não tem quem pagar.' };
+    let payout = await db.prepare('SELECT * FROM payouts WHERE event_id=?').get(id);
+    if (payout?.status === 'pago')
+      return { ok: true, alreadyPaid: true, payout, ev, email: 'ja-enviado' };
+    if (payout?.status === 'processando')
+      return { ok: false, error: 'Esse repasse já foi enviado pro Mercado Pago e está confirmando — marcar na mão agora poderia pagar 2x. Espera a confirmação (a varredura consulta a cada 1h).' };
+    const gross = Math.round(Number(ev.gross || 0) * 100) / 100;
+    const fee = Math.round(Number(ev.fees || 0) * 100) / 100;
+    const amount = Math.round((gross - fee) * 100) / 100;
+    if (amount <= 0) return { ok: false, error: 'Esse evento não tem venda confirmada pra repassar (ou foi tudo reembolsado).' };
+    const norm = normalizePixKey(ev.organizer_pix_key_type, ev.organizer_pix_key);
+    const paidAt = nowStamp(opts.now || Date.now());
+    if (!payout) {
+      const ins = await db.prepare(`INSERT INTO payouts (event_id,organizer_id,amount,gross,fee,pix_key,pix_key_type,status,paid_at)
+        VALUES (?,?,?,?,?,?,?,'pago',?)`)
+        .run(id, ev.owner_id, amount, gross, fee, norm.ok ? norm.key : (ev.organizer_pix_key || ''), norm.ok ? norm.type : (ev.organizer_pix_key_type || ''), paidAt);
+      payout = await db.prepare('SELECT * FROM payouts WHERE id=?').get(ins.lastInsertRowid);
+    } else {
+      // UPDATE guardado por status<>'pago': clique duplo não registra 2x.
+      await db.prepare(`UPDATE payouts SET organizer_id=?,amount=?,gross=?,fee=?,pix_key=?,pix_key_type=?,
+        status='pago',paid_at=?,error='',email_sent=0 WHERE id=? AND status<>'pago'`)
+        .run(ev.owner_id, amount, gross, fee, norm.ok ? norm.key : payout.pix_key, norm.ok ? norm.type : payout.pix_key_type, paidAt, payout.id);
+      payout = await db.prepare('SELECT * FROM payouts WHERE id=?').get(payout.id);
+    }
+    console.log(`repasse evento ${id}: ${money(amount)} marcado como pago na mão pelo dono (${paidAt})`);
+    const email = await sendPayoutEmail('pago', ev,
+      { name: ev.organizer_name, email: ev.organizer_email }, payout, opts.mailOpts || opts);
+    return { ok: true, alreadyPaid: false, payout, ev, email };
+  } finally { markingPayoutPaid.delete(id); }
 }
 
 async function confirmOrder(order) {
@@ -1665,6 +1729,7 @@ function destFor(pathname) {
   if ((m = pathname.match(/^\/comprar\/(\d+)$/))) return '/evento/' + m[1];
   if ((m = pathname.match(/^\/pedido\/([\w-]+)\/(novo-pix|pedir-reembolso)$/))) return '/pedido/' + m[1];
   if (/^\/organizar\/(reembolsar|excluir)\//.test(pathname)) return '/organizar';
+  if (/^\/admin\//.test(pathname)) return '/admin';
   if (pathname === '/webhook/mercadopago') return '/';
   return safeNext(pathname);
 }
@@ -2064,7 +2129,7 @@ const server = http.createServer(async (req, res) => {
       const payoutRows = await db.prepare('SELECT * FROM payouts WHERE organizer_id=?').all(user.id);
       const payoutByEvent = Object.fromEntries(payoutRows.map(r => [r.event_id, r]));
       const pixMsg = url.searchParams.get('pix') === 'ok'
-        ? '<p class="ok">✅ Chave Pix salva! Teu repasse cai nela automaticamente 2 dias depois de cada evento.</p>'
+        ? '<p class="ok">✅ Chave Pix salva! Teu repasse cai nela automaticamente 3 dias depois de cada evento.</p>'
         : url.searchParams.get('pix') ? `<p class="err">${esc(url.searchParams.get('pix'))}</p>` : '';
       const hasPix = Boolean(user.pix_key && user.pix_key_type);
       const repasseLine = e => {
@@ -2075,11 +2140,11 @@ const server = http.createServer(async (req, res) => {
         if (po?.status === 'processando') return `<p>💸 Repasse de <b>${money(po.amount)}</b> enviado, confirmando no banco…</p>`;
         if (!hasPix && amount > 0) return `<p class="err">⚠️ Repasse de <b>${money(amount)}</b> ${due && due <= Date.now() ? 'aguardando' : 'previsto pra ' + (due ? fmtDayMonth(due) : '')} — <b>cadastra tua chave Pix aqui em cima pra receber</b>.</p>`;
         if (po && ['falhou', 'aguardando-ativacao'].includes(po.status)) return `<p>💸 Repasse de <b>${money(po.amount)}</b> tentando de novo automaticamente (a cada 1h). Se demorar, chama o suporte do VemProEvento.</p>`;
-        return `<p>💰 Repasse: <b>${money(amount)}</b> previsto pra <b>${due ? fmtDayMonth(due) : '2 dias após o evento'}</b> (90% via Pix, automático)</p>`;
+        return `<p>💰 Repasse: <b>${money(amount)}</b> previsto pra <b>${due ? fmtDayMonth(due) : '3 dias após o evento'}</b> (90% via Pix, automático)</p>`;
       };
       return send(layout('Organizar', `<h1>Oi, ${esc(user.name)}! 👋</h1>
         <p><a class="btn" href="/organizar/novo">+ Criar meu evento</a> <a class="btn" href="/organizar/checkin">Check-in na portaria</a></p>
-        <p class="muted">Taxa VemProEvento: 10% só quando vende. <b>Repasse automático:</b> 2 dias depois do evento, 90% das vendas cai via Pix na tua chave — sem tu precisar pedir.</p>
+        <p class="muted">Taxa VemProEvento: 10% só quando vende. <b>Repasse automático:</b> 3 dias depois do evento, 90% das vendas cai via Pix na tua chave — sem tu precisar pedir.</p>
         ${pixMsg}
         <form method="post" action="/organizar/chave-pix" class="card">
           <h3 style="margin-top:0">💸 Tua chave Pix pra receber o repasse</h3>
@@ -2257,6 +2322,102 @@ const server = http.createServer(async (req, res) => {
         <input name="code" placeholder="ING-XXXX-XXXX" required autofocus></label><button>Validar entrada</button></form>`, user));
     }
 
+    // ---- Área do dono: vê tudo e sabe quem tem que pagar ----
+    const adminMarkMatch = url.pathname.match(/^\/admin\/repasse-pago\/(\d+)$/);
+    if (adminMarkMatch && req.method === 'POST') {
+      if (!isSiteOwner(user)) return send(layout('Não achei', '<p>Página não encontrada.</p>', user), 404);
+      await parseBody(req);
+      const r = await markPayoutPaidManually(adminMarkMatch[1], { baseUrl });
+      if (!r.ok) return redirect('/admin?erro=' + encodeURIComponent(r.error));
+      return redirect('/admin?pago=' + (r.alreadyPaid ? 'ja' : 'ok'));
+    }
+
+    if (url.pathname === '/admin' && req.method === 'GET') {
+      if (!isSiteOwner(user)) return send(layout('Não achei', '<p>Página não encontrada.</p>', user), 404);
+      const events = await db.prepare(`SELECT e.id, e.title, e.date, e.time, e.city, e.owner_id,
+          a.name AS organizer_name, a.email AS organizer_email,
+          a.pix_key AS organizer_pix_key, a.pix_key_type AS organizer_pix_key_type,
+          COALESCE(tk.sold, 0) AS sold, COALESCE(o.gross, 0) AS gross, COALESCE(o.fees, 0) AS fees,
+          p.status AS payout_status, p.amount AS payout_amount, p.paid_at AS payout_paid_at, p.error AS payout_error
+        FROM events e
+        LEFT JOIN accounts a ON a.id=e.owner_id
+        LEFT JOIN (SELECT o2.event_id, COUNT(*) AS sold FROM tickets t JOIN orders o2 ON o2.id=t.order_id WHERE o2.status='confirmado' GROUP BY o2.event_id) tk ON tk.event_id=e.id
+        LEFT JOIN (SELECT event_id, SUM(total) AS gross, SUM(fee) AS fees FROM orders WHERE status='confirmado' GROUP BY event_id) o ON o.event_id=e.id
+        LEFT JOIN payouts p ON p.event_id=e.id
+        ORDER BY e.date DESC, e.id DESC`).all();
+      const recentOrders = await db.prepare(`SELECT o.code, o.buyer_name, o.buyer_email, o.total, o.fee,
+          o.status, o.payment_method, o.created_at, e.title AS event_title,
+          (SELECT COUNT(*) FROM tickets t WHERE t.order_id=o.id) AS qtd
+        FROM orders o JOIN events e ON e.id=o.event_id
+        ORDER BY o.id DESC LIMIT 50`).all();
+      const round2 = v => Math.round(Number(v || 0) * 100) / 100;
+      for (const e of events) {
+        e.gross = round2(e.gross); e.fees = round2(e.fees);
+        e.amount = round2(e.gross - e.fees);
+        e.due = payoutDueAt(e);
+      }
+      const totalSold = round2(events.reduce((s, e) => s + e.gross, 0));
+      const totalFees = round2(events.reduce((s, e) => s + e.fees, 0));
+      const toPay = events.filter(e => e.owner_id && e.amount > 0 && e.payout_status !== 'pago')
+        .sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity));
+      const totalToPay = round2(toPay.reduce((s, e) => s + e.amount, 0));
+      const totalPaid = round2(events.filter(e => e.payout_status === 'pago')
+        .reduce((s, e) => s + Number(e.payout_amount || 0), 0));
+      const payoutLabel = e => {
+        if (e.payout_status === 'pago') return `✅ Repassado ${money(e.payout_amount)}${e.payout_paid_at ? ' em ' + esc(String(e.payout_paid_at).slice(0, 10).split('-').reverse().join('/')) : ''}`;
+        if (!e.owner_id) return '— (sem organizador)';
+        if (e.amount <= 0) return '— (sem venda confirmada)';
+        if (e.payout_status === 'processando') return '💸 Enviado ao Mercado Pago, confirmando…';
+        if (e.payout_status === 'sem-chave') return '⚠️ Aguardando chave Pix do organizador';
+        if (e.payout_status === 'aguardando-ativacao') return '⏳ Aguardando ativação do Payouts (dá pra pagar na mão)';
+        if (e.payout_status === 'falhou') return '⚠️ Repasse automático falhou (dá pra pagar na mão)';
+        return e.due && e.due <= Date.now() ? '🔴 Vencido — pagar' : '🗓️ Previsto';
+      };
+      const orderLabel = { confirmado: '✅ Confirmado', pendente: '⏳ Aguardando pagamento', reembolsado: '💸 Reembolsado' };
+      const msg = url.searchParams.get('pago') === 'ok'
+        ? '<p class="ok">✅ Repasse marcado como pago! Registrado com a data de hoje e o organizador foi avisado por e-mail.</p>'
+        : url.searchParams.get('pago') === 'ja'
+        ? '<p class="ok">Esse repasse já estava marcado como pago — nada foi duplicado.</p>'
+        : url.searchParams.get('erro') ? `<p class="err">${esc(url.searchParams.get('erro'))}</p>` : '';
+      return send(layout('Admin', `<h1>👑 Área do dono</h1>
+        <p class="muted">Tudo do VemProEvento num lugar só: vendas, tua taxa e quem tu tem que pagar.</p>
+        ${msg}
+        <div class="card"><h3 style="margin-top:0">💰 Resumo</h3>
+          <p>Total vendido: <b>${money(totalSold)}</b> · Tua taxa (10%): <b>${money(totalFees)}</b></p>
+          <p>A repassar pros organizadores: <b>${money(totalToPay)}</b> · Já repassado: <b>${money(totalPaid)}</b></p>
+        </div>
+        <h2>💸 Quem pagar (${toPay.length})</h2>
+        <p class="muted">Repasse vence <b>3 dias depois do evento</b>. Enquanto o repasse automático não estiver ativado no Mercado Pago, faz o Pix na mão pra chave do organizador e toca em <b>Marcar como pago</b> — fica registrado e ele recebe o e-mail de aviso.</p>
+        ${toPay.map(e => `<div class="card">
+          <b>${esc(e.organizer_name || '')}</b> · ${esc(e.organizer_email || '')}<br>
+          Evento: <b>${esc(e.title)}</b> (${esc(e.date)} ${esc(e.time)})<br>
+          Pagar: <b>${money(e.amount)}</b> · Dia: <b>${e.due ? fmtDateBR(e.due) : '3 dias após o evento'}</b>${e.due && e.due <= Date.now() ? ' <span class="err">(vencido)</span>' : ''}<br>
+          Situação: ${payoutLabel(e)}<br>
+          ${e.organizer_pix_key
+            ? `Chave Pix: <b>${esc(PIX_KEY_TYPES[e.organizer_pix_key_type] || e.organizer_pix_key_type || '')} · ${esc(e.organizer_pix_key)}</b>`
+            : '<span class="err">⚠️ Organizador ainda não cadastrou a chave Pix — pede pra ele cadastrar no painel Organizar.</span>'}
+          ${e.payout_status === 'processando'
+            ? '<p class="muted">Já enviado ao Mercado Pago — não marca na mão pra não pagar 2x.</p>'
+            : `<form method="post" action="/admin/repasse-pago/${e.id}" style="margin-top:10px"
+              onsubmit="return confirm('Marcar o repasse de ${money(e.amount)} pra ${esc(e.organizer_name || '')} (${esc(e.title)}) como PAGO? Faz isso só depois de mandar o Pix. Fica registrado com a data de hoje e o organizador recebe o e-mail de aviso.')">
+              <button>Marcar como pago</button></form>`}
+        </div>`).join('') || '<p class="ok">Ninguém pra pagar agora. 🎉</p>'}
+        <h2>🎟️ Todos os eventos (${events.length})</h2>
+        ${events.map(e => `<div class="card">
+          <b>${esc(e.title)}</b> · ${esc(e.date)} ${esc(e.time)} · ${esc(e.city)}<br>
+          Organizador: ${e.owner_id ? `<b>${esc(e.organizer_name || '')}</b> (${esc(e.organizer_email || '')})` : '<span class="muted">sem organizador (teste)</span>'}<br>
+          Ingressos vendidos: <b>${e.sold}</b> · Vendido: <b>${money(e.gross)}</b> · Tua taxa: <b>${money(e.fees)}</b> · Repasse (90%): <b>${money(e.amount)}</b><br>
+          Repasse: ${payoutLabel(e)}${e.due && e.payout_status !== 'pago' && e.amount > 0 && e.owner_id ? ` · dia ${fmtDateBR(e.due)}` : ''}
+          <br><a href="/evento/${e.id}">Ver página do evento</a>
+        </div>`).join('') || '<p>Nenhum evento ainda.</p>'}
+        <h2>🧾 Pedidos recentes</h2>
+        ${recentOrders.map(o => `<div class="card">
+          <b>${esc(o.buyer_name)}</b> · ${esc(o.buyer_email)}<br>
+          ${esc(o.event_title)} · Pedido ${esc(o.code)} · ${o.qtd} ingresso(s) · <b>${money(o.total)}</b>${Number(o.total) > 0 ? ` (${o.payment_method === 'cartao' ? 'Cartão' : 'Pix'})` : ' (Grátis)'} · ${orderLabel[o.status] || esc(o.status)}
+          <br><span class="muted">${esc(o.created_at || '')}</span>
+        </div>`).join('') || '<p>Nenhum pedido ainda.</p>'}`, user));
+    }
+
     return send(layout('Não achei', '<p>Página não encontrada.</p>', user), 404);
   } catch (e) {
     console.error(e);
@@ -2281,7 +2442,7 @@ if (require.main === module) {
   resendPendingEmails().catch(e => console.error('reenvio de e-mail:', e.message));
   setInterval(() => resendPendingEmails().catch(e => console.error('reenvio de e-mail:', e.message)),
     Number(process.env.EMAIL_RESEND_INTERVAL_MS) || 10 * 60 * 1000).unref();
-  // Repasse automático (90% via Pix, 2 dias após o evento): varre ao
+  // Repasse automático (90% via Pix, 3 dias após o evento): varre ao
   // subir e a cada 1h. Sem MP_PAYOUT_PRIVATE_KEY/ativação do Payouts,
   // marca aguardando e avisa o dono — não tenta enviar sem assinatura.
   processPayouts().catch(e => console.error('repasse automático:', e.message));
@@ -2289,4 +2450,4 @@ if (require.main === module) {
     Number(process.env.PAYOUT_INTERVAL_MS) || 60 * 60 * 1000).unref();
 })();
 }
-module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundNoticeEmail, sendRefundNoticeEmail, requestRefund, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage, buildPasswordResetEmail, requestPasswordReset, resetPassword, forgotPage, resetPage, processPayouts, buildPayoutPayload, normalizePixKey, maskPixKey, payoutDueAt, signPayoutBody, buildPayoutPaidEmail };
+module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundNoticeEmail, sendRefundNoticeEmail, requestRefund, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage, buildPasswordResetEmail, requestPasswordReset, resetPassword, forgotPage, resetPage, processPayouts, buildPayoutPayload, normalizePixKey, maskPixKey, payoutDueAt, signPayoutBody, buildPayoutPaidEmail, ownerEmail, isSiteOwner, markPayoutPaidManually };
