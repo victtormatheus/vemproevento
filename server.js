@@ -1,6 +1,8 @@
 // VemProEvento — app standalone (Node >= 22, sem framework)
 // Env vars: PORT, MP_ACCESS_TOKEN, APP_URL, DATABASE_URL (Postgres externo; sem ela usa SQLite local),
-// SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM, DB_PATH
+// SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM, DB_PATH,
+// MP_PAYOUT_PRIVATE_KEY (chave privada ed25519 do Payouts, só no Render),
+// OWNER_EMAIL (avisos de falha de repasse; sem ela usa o SMTP_FROM)
 const http = require('node:http');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -79,7 +81,7 @@ const db = {
 };
 
 const DDL = pool ? `
-CREATE TABLE IF NOT EXISTS accounts (id SERIAL PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
+CREATE TABLE IF NOT EXISTS accounts (id SERIAL PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS password_resets (id SERIAL PRIMARY KEY, account_id INTEGER, code_hash TEXT, expires_ms BIGINT, created_ms BIGINT, attempts INTEGER DEFAULT 0, used INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS events (id SERIAL PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
@@ -87,7 +89,7 @@ CREATE TABLE IF NOT EXISTS ticket_types (id SERIAL PRIMARY KEY, event_id INTEGER
 CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, refunded_at TEXT DEFAULT '', mp_refund_id TEXT DEFAULT '', refund_email_sent INTEGER DEFAULT 0, refund_requested_at TEXT DEFAULT '', refund_request_reason TEXT DEFAULT '', refund_request_status TEXT DEFAULT '', refund_decided_at TEXT DEFAULT '', refund_request_email_sent INTEGER DEFAULT 0, refund_refused_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
 CREATE TABLE IF NOT EXISTS tickets (id SERIAL PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
 ` : `
-CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS password_resets (id INTEGER PRIMARY KEY, account_id INTEGER, code_hash TEXT, expires_ms INTEGER, created_ms INTEGER, attempts INTEGER DEFAULT 0, used INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -128,6 +130,18 @@ async function initDb() {
       ? `ALTER TABLE orders ADD COLUMN IF NOT EXISTS ${col} ${type}`
       : `ALTER TABLE orders ADD COLUMN ${col} ${type}`); } catch {}
   }
+  // Chave Pix do organizador (repasse automático): tipo + valor.
+  try { await db.exec(pool
+    ? "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pix_key_type TEXT DEFAULT ''"
+    : "ALTER TABLE accounts ADD COLUMN pix_key_type TEXT DEFAULT ''"); } catch {}
+  try { await db.exec(pool
+    ? "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pix_key TEXT DEFAULT ''"
+    : "ALTER TABLE accounts ADD COLUMN pix_key TEXT DEFAULT ''"); } catch {}
+  // Repasses: 1 linha por evento (event_id UNIQUE = nunca repassa 2x).
+  await db.exec(pool ? `
+CREATE TABLE IF NOT EXISTS payouts (id SERIAL PRIMARY KEY, event_id INTEGER UNIQUE, organizer_id INTEGER, amount REAL DEFAULT 0, gross REAL DEFAULT 0, fee REAL DEFAULT 0, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', status TEXT DEFAULT 'pendente', mp_payout_id TEXT DEFAULT '', mp_external_reference TEXT DEFAULT '', error TEXT DEFAULT '', attempts INTEGER DEFAULT 0, email_sent INTEGER DEFAULT 0, warn_email_sent INTEGER DEFAULT 0, owner_alert_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')), paid_at TEXT DEFAULT '');`
+  : `
+CREATE TABLE IF NOT EXISTS payouts (id INTEGER PRIMARY KEY, event_id INTEGER UNIQUE, organizer_id INTEGER, amount REAL DEFAULT 0, gross REAL DEFAULT 0, fee REAL DEFAULT 0, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', status TEXT DEFAULT 'pendente', mp_payout_id TEXT DEFAULT '', mp_external_reference TEXT DEFAULT '', error TEXT DEFAULT '', attempts INTEGER DEFAULT 0, email_sent INTEGER DEFAULT 0, warn_email_sent INTEGER DEFAULT 0, owner_alert_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP, paid_at TEXT DEFAULT '');`);
   // Evento de teste R$ 1,00 (só cria uma vez).
   // Era R$ 0,50, mas nesse valor o Checkout Pro abriu SEM a opção Pix
   // (só saldo/cartões/Google Pay) — R$ 1,00 é o menor valor seguro pro Pix aparecer.
@@ -523,7 +537,7 @@ async function buildTicketEmail(order, ev, tickets, env = process.env) {
     ${where ? `<p style="margin:0;font-size:16px">📍 ${esc(where)}</p>` : ''}
     ${ticketBoxes.join('')}
     <p style="margin:6px 0;font-size:14px;line-height:1.55;color:#444">⚠️ Não compartilha o QR Code com ninguém: quem mostrar ele primeiro entra no teu lugar. Se o QR não abrir, fala o código de entrada na portaria.</p>
-    <p style="margin:14px 0 0;font-size:13px;color:#888">Pedido ${esc(order.code)} · Total ${money(order.total)}</p>
+    <p style="margin:14px 0 0;font-size:13px;color:#888">${esc(footerText || `Pedido ${order.code} · Total ${money(order.total)}`)}</p>
   </td></tr>
   <tr><td align="center" style="background:#1c1530;padding:18px 20px">
     <div style="color:#ffffff;font-size:15px;font-weight:700">🎟️ VemProEvento</div>
@@ -539,7 +553,7 @@ async function buildTicketEmail(order, ev, tickets, env = process.env) {
     ...tickets.map(tk => `${tk.ticket_type_name} — código de entrada: ${tk.code}`),
     ``, `Mostra o QR Code (na versão bonita desse e-mail) ou fala o código na entrada.`,
     `Não compartilha o código: quem usar primeiro entra no teu lugar.`,
-    ``, `Pedido ${order.code} · Total ${money(order.total)}`,
+    ``, footerText || `Pedido ${order.code} · Total ${money(order.total)}`,
     `VemProEvento · Ingressos online · Planaltina-DF e região`,
   ].join('\n');
   return {
@@ -652,7 +666,7 @@ async function sendRefundEmail(order, opts = {}) {
 // outros e-mails (logo inline cid, gradiente da marca). O comprador já
 // recebe o e-mail de reembolso acima; aqui o organizador só é avisado
 // de que o reembolso aconteceu — ele não aprova nem recusa nada.
-function buildBrandNoticeEmail({ to, subject, tagline, greetingName, introHtml, introText, order, ev, extraHtml = '', extraText = [], cta = null, env = process.env }) {
+function buildBrandNoticeEmail({ to, subject, tagline, greetingName, introHtml, introText, order, ev, extraHtml = '', extraText = [], cta = null, footerText = null, env = process.env }) {
   const when = fmtEventDate(ev.date, ev.time);
   const where = [ev.venue, ev.city].filter(Boolean).join(' · ');
   const html = `<!doctype html>
@@ -922,6 +936,381 @@ async function resendPendingEmails(opts = {}) {
   } catch (e) { console.error('reenvio de e-mail falhou:', e.message); }
   finally { resendingEmails = false; }
   return result;
+}
+
+// ---- Repasse automático pro organizador (90% via Pix, 2 dias após o evento) ----
+// Pedido do dono: acabou o evento, deu 2 dias, os 90% do organizador caem
+// sozinhos na chave Pix dele; o VemProEvento fica com os 10% (a taxa já
+// separada em orders.fee). Varredura ao subir o servidor e a cada 1h.
+//
+// API: Mercado Pago Payouts — POST /v1/payouts com transação type 'pix'
+// (pix.type: CPF/CNPJ/EMAIL/PHONE/PIX_CODE, pix.chave, amount BRL).
+// ATENÇÃO (sinceridade): em PRODUÇÃO o Payouts NÃO funciona só com o
+// Access Token. A doc do MP exige assinatura do corpo (header X-signature,
+// ed25519 em base64 + X-enforce-signature: true) com um par de chaves
+// próprio: a chave PÚBLICA é enviada ao time de integrações do Mercado
+// Pago pra eles cadastrarem, e a PRIVADA fica aqui na env var
+// MP_PAYOUT_PRIVATE_KEY (só no Render, nunca no código/chat). Sem essa
+// chave, o site NÃO tenta enviar: marca o repasse como
+// 'aguardando-ativacao', avisa o dono por e-mail e tenta de novo na
+// próxima varredura — quando a ativação for feita, sai sozinho.
+// Também precisa: aplicação habilitada pra Payouts na conta do MP e
+// SALDO disponível na conta de origem.
+//
+// Idempotência: 1 linha em payouts por evento (event_id UNIQUE) +
+// external_reference e X-Idempotency-Key estáveis por tentativa. A
+// transação do MP é assíncrona (created/approved/in_process = no caminho;
+// success/processed = caiu; rejected/error = falhou): enquanto está
+// 'processando' a varredura só CONSULTA o status (GET
+// /v1/payouts/{id}/transactions), nunca cria outro payout. Só depois de
+// rejeição definitiva é que uma nova tentativa (nova referência) é criada.
+// Reembolso depois do repasse: o pedido sai das contas, mas o dinheiro já
+// foi — por isso o repasse é 2 dias depois (janela pros reembolsos) e o
+// valor é recalculado a cada tentativa ainda não paga.
+const PAYOUT_DELAY_MS = 2 * 24 * 60 * 60 * 1000;
+const MP_PAYOUT_MIN = 1.00; // mínimo da API de Payouts por transação
+
+const PIX_KEY_TYPES = { CPF: 'CPF', CNPJ: 'CNPJ', EMAIL: 'E-mail', PHONE: 'Telefone', PIX_CODE: 'Chave aleatória' };
+function cpfOk(d) {
+  if (!/^\d{11}$/.test(d) || /^(\d)\1{10}$/.test(d)) return false;
+  for (const [len, start] of [[9, 10], [10, 11]]) {
+    let sum = 0;
+    for (let i = 0; i < len; i++) sum += Number(d[i]) * (start - i);
+    if ((sum * 10) % 11 % 10 !== Number(d[len])) return false;
+  }
+  return true;
+}
+function cnpjOk(d) {
+  if (!/^\d{14}$/.test(d) || /^(\d)\1{13}$/.test(d)) return false;
+  for (const len of [12, 13]) {
+    let sum = 0, w = len - 7;
+    for (let i = 0; i < len; i++) { sum += Number(d[i]) * w; w = w === 2 ? 9 : w - 1; }
+    if ((sum % 11 < 2 ? 0 : 11 - (sum % 11)) !== Number(d[len])) return false;
+  }
+  return true;
+}
+// Valida e normaliza a chave Pix do organizador. Retorna {ok, type, key}
+// (key já no formato que a API espera) ou {ok:false, error} em PT.
+function normalizePixKey(type, raw) {
+  const t = String(type || '').trim().toUpperCase();
+  const v = String(raw || '').trim();
+  if (!PIX_KEY_TYPES[t]) return { ok: false, error: 'Escolhe o tipo da chave Pix (CPF, CNPJ, e-mail, telefone ou aleatória).' };
+  if (!v) return { ok: false, error: 'Digita a chave Pix pra onde o repasse vai cair.' };
+  if (t === 'CPF') {
+    const d = v.replace(/\D/g, '');
+    if (!cpfOk(d)) return { ok: false, error: 'Esse CPF não confere. Digita os 11 números do CPF da chave Pix.' };
+    return { ok: true, type: t, key: `${d.slice(0,3)}.${d.slice(3,6)}.${d.slice(6,9)}-${d.slice(9)}` };
+  }
+  if (t === 'CNPJ') {
+    const d = v.replace(/\D/g, '');
+    if (!cnpjOk(d)) return { ok: false, error: 'Esse CNPJ não confere. Digita os 14 números do CNPJ da chave Pix.' };
+    return { ok: true, type: t, key: `${d.slice(0,2)}.${d.slice(2,5)}.${d.slice(5,8)}/${d.slice(8,12)}-${d.slice(12)}` };
+  }
+  if (t === 'EMAIL') {
+    const e = v.toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e)) return { ok: false, error: 'Esse e-mail não parece válido. Confere a chave Pix de e-mail.' };
+    return { ok: true, type: t, key: e };
+  }
+  if (t === 'PHONE') {
+    let d = v.replace(/\D/g, '');
+    if (d.startsWith('55') && d.length > 11) d = d.slice(2);
+    if (!/^[1-9]\d{9,10}$/.test(d)) return { ok: false, error: 'Telefone da chave Pix tem que ter DDD + número (ex.: 61 99999-9999).' };
+    return { ok: true, type: t, key: '+55' + d };
+  }
+  // PIX_CODE (aleatória/EVP): UUID
+  const u = v.toLowerCase();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(u))
+    return { ok: false, error: 'Chave aleatória é aquele código comprido com traços (UUID) que o banco mostra. Copia e cola ele inteiro.' };
+  return { ok: true, type: t, key: u };
+}
+const maskPixKey = (type, key) => {
+  const k = String(key || '');
+  if (!k) return '';
+  if (type === 'EMAIL') { const [a, b] = k.split('@'); return (a || '').slice(0, 2) + '•••@' + (b || ''); }
+  return k.length <= 6 ? '•••' : k.slice(0, 3) + '•••' + k.slice(-3);
+};
+
+// Quando o repasse vence: data/hora do evento (fuso de Brasília) + 2 dias.
+function payoutDueAt(ev) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ev.date || ''));
+  if (!m) return null;
+  const time = /^\d{2}:\d{2}/.test(String(ev.time || '')) ? ev.time : '23:59';
+  const start = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${time}:00-03:00`);
+  return Number.isNaN(start) ? null : start + PAYOUT_DELAY_MS;
+}
+const fmtDayMonth = ms => {
+  const d = new Date(ms - 3 * 3600000); // exibe no fuso de Brasília
+  return String(d.getUTCDate()).padStart(2, '0') + '/' + String(d.getUTCMonth() + 1).padStart(2, '0');
+};
+const nowStamp = (now = Date.now()) => new Date(now - 3 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
+
+function buildPayoutPayload(ev, payout) {
+  const ref = payout.mp_external_reference;
+  return {
+    external_reference: ref,
+    description: `Repasse VemProEvento evento ${ev.id}`,
+    transactions: [{
+      description: `Repasse de 90 por cento do evento ${ev.id}`,
+      type: 'pix',
+      pix: { type: payout.pix_key_type, chave: payout.pix_key },
+      amount: { currency: 'BRL', value: Math.round(Number(payout.amount) * 100) / 100 },
+      external_reference: ref,
+    }],
+  };
+}
+// Assinatura ed25519 do corpo (exigida pelo Payouts em produção).
+function signPayoutBody(body, privateKeyPem) {
+  const pem = String(privateKeyPem || '').replace(/\\n/g, '\n').trim();
+  if (!pem) return null;
+  return crypto.sign(null, Buffer.from(body), pem).toString('base64');
+}
+
+function buildPayoutPaidEmail(ev, organizer, payout, env = process.env, baseUrl = '') {
+  return buildBrandNoticeEmail({
+    to: organizer.email,
+    subject: `💰 Teu repasse caiu — ${ev.title}`,
+    tagline: 'Repasse feito',
+    greetingName: organizer.name,
+    introHtml: `O repasse do teu evento foi feito via <b>Pix</b>: <b>${money(payout.amount)}</b> (90% das vendas confirmadas; os outros 10% são a taxa do VemProEvento) pra tua chave Pix <b>${esc(maskPixKey(payout.pix_key_type, payout.pix_key))}</b>. Confere aí na tua conta! 🎉`,
+    introText: `O repasse do teu evento foi feito via Pix: ${money(payout.amount)} (90% das vendas confirmadas; os outros 10% são a taxa do VemProEvento) pra tua chave Pix ${maskPixKey(payout.pix_key_type, payout.pix_key)}. Confere aí na tua conta!`,
+    order: { code: '', total: payout.amount }, ev, env,
+    extraHtml: `<p style="margin:16px 0 0;font-size:15px;line-height:1.55">🧾 Vendas confirmadas: <b>${money(payout.gross)}</b> · Taxa VemProEvento (10%): <b>${money(payout.fee)}</b> · <b>Teu repasse: ${money(payout.amount)}</b></p>`,
+    extraText: [`Vendas confirmadas: ${money(payout.gross)} · Taxa VemProEvento (10%): ${money(payout.fee)} · Teu repasse: ${money(payout.amount)}`],
+    cta: { label: 'Ver meu painel', url: (baseUrl || APP_URL || '') + '/organizar' },
+    footerText: `Repasse do evento ${ev.id} · ${money(payout.amount)} via Pix`,
+  });
+}
+function buildPayoutMissingKeyEmail(ev, organizer, payout, env = process.env, baseUrl = '') {
+  return buildBrandNoticeEmail({
+    to: organizer.email,
+    subject: `⚠️ Falta tua chave Pix pra receber o repasse — ${ev.title}`,
+    tagline: 'Falta a chave Pix',
+    greetingName: organizer.name,
+    introHtml: `Teu evento acabou e tem <b>${money(payout.amount)}</b> de repasse esperando — mas tu ainda não cadastrou a <b>chave Pix</b> pra onde o dinheiro cai. Cadastra no painel que o repasse sai sozinho na próxima varredura.`,
+    introText: `Teu evento acabou e tem ${money(payout.amount)} de repasse esperando — mas tu ainda não cadastrou a chave Pix pra onde o dinheiro cai. Cadastra no painel que o repasse sai sozinho na próxima varredura.`,
+    order: { code: '', total: payout.amount }, ev, env,
+    cta: { label: 'Cadastrar minha chave Pix', url: (baseUrl || APP_URL || '') + '/organizar' },
+    footerText: `Repasse aguardando chave Pix · ${money(payout.amount)}`,
+  });
+}
+function buildPayoutFailureEmail(ev, organizer, payout, error, env = process.env, baseUrl = '') {
+  const to = env.OWNER_EMAIL || env.SMTP_FROM || env.SMTP_USER;
+  return buildBrandNoticeEmail({
+    to,
+    subject: `⚠️ Repasse não saiu — ${ev.title}`,
+    tagline: 'Repasse com problema',
+    greetingName: 'dono do VemProEvento',
+    introHtml: `O repasse automático de <b>${money(payout.amount)}</b> pro organizador <b>${esc(organizer?.name || '')}</b> (${esc(organizer?.email || '')}) <b>não saiu</b>: ${esc(error)}<br><br>O site tenta de novo sozinho na próxima varredura (a cada 1h). Se for saldo, deixa saldo na conta do Mercado Pago; se for ativação do Payouts, falta cadastrar a chave pública no Mercado Pago e a privada no Render (MP_PAYOUT_PRIVATE_KEY).`,
+    introText: `O repasse automático de ${money(payout.amount)} pro organizador ${organizer?.name || ''} (${organizer?.email || ''}) não saiu: ${error} O site tenta de novo sozinho na próxima varredura (a cada 1h).`,
+    order: { code: '', total: payout.amount }, ev, env,
+    cta: { label: 'Abrir o site', url: (baseUrl || APP_URL || '') + '/organizar' },
+    footerText: `Repasse do evento ${ev.id} · ${money(payout.amount)} · status ${payout.status}`,
+  });
+}
+
+const payoutEmailSending = new Set();
+async function sendPayoutEmail(kind, ev, organizer, payout, opts = {}) {
+  const env = opts.env || process.env;
+  if (!env.SMTP_HOST || !env.SMTP_USER || !env.SMTP_PASS) return 'sem-smtp';
+  const flag = kind === 'pago' ? 'email_sent' : kind === 'sem-chave' ? 'warn_email_sent' : 'owner_alert_email_sent';
+  if (Number(payout[flag]) === 1) return 'ja-enviado';
+  const key = kind + '-' + payout.id;
+  if (payoutEmailSending.has(key)) return 'enviando';
+  payoutEmailSending.add(key);
+  try {
+    const mail = kind === 'pago' ? buildPayoutPaidEmail(ev, organizer, payout, env, opts.baseUrl || '')
+      : kind === 'sem-chave' ? buildPayoutMissingKeyEmail(ev, organizer, payout, env, opts.baseUrl || '')
+      : buildPayoutFailureEmail(ev, organizer, payout, payout.error || 'erro desconhecido', env, opts.baseUrl || '');
+    if (!mail.to) return 'sem-destinatario';
+    await sendMailWithFallback(mail, opts);
+    await db.prepare(`UPDATE payouts SET ${flag}=1 WHERE id=?`).run(payout.id);
+    payout[flag] = 1;
+    return 'enviado';
+  } catch (e) { console.error(`email de repasse (${kind}) evento ${ev.id} NÃO enviado: [${e.code || 'sem-código'}] ${e.message}`); return 'falhou'; }
+  finally { payoutEmailSending.delete(key); }
+}
+
+function mpPayoutFriendlyError(data, status, tx) {
+  const raw = [data?.message, data?.error, tx?.status_detail, tx?.error?.message].filter(Boolean).join(' ');
+  console.error('Mercado Pago payout erro', status, raw);
+  if (/insufficient/i.test(raw)) return 'Saldo insuficiente na conta do Mercado Pago pra fazer o repasse agora.';
+  if (/signature|assinatura/i.test(raw)) return 'O Mercado Pago recusou a assinatura do Payouts — confere se a chave pública foi cadastrada com o time de integrações e se a privada (MP_PAYOUT_PRIVATE_KEY) é do mesmo par.';
+  if (status === 401 || status === 403) return 'O Mercado Pago recusou a credencial/ativação do Payouts (aplicação pode não estar habilitada pra Payouts, ou o Access Token não é o de produção).';
+  if (/pix|chave|key/i.test(raw)) return 'O Mercado Pago recusou a chave Pix do organizador — confere se a chave está certa e ativa no banco dele.';
+  if (/by_bank|by_provider|high_risk|review_manual|other_reason/i.test(raw)) return 'O banco de destino recusou o Pix do repasse (' + raw + '). O site tenta de novo na próxima varredura.';
+  return 'O Mercado Pago não aceitou o repasse agora (' + (raw || status) + '). O site tenta de novo na próxima varredura.';
+}
+
+let processingPayouts = false;
+async function processPayouts(opts = {}) {
+  const env = opts.env || process.env;
+  const now = opts.now || Date.now();
+  const fetchImpl = opts.fetchImpl || fetch;
+  const token = opts.token !== undefined ? opts.token : MP_TOKEN;
+  const privateKey = opts.privateKey !== undefined ? opts.privateKey : env.MP_PAYOUT_PRIVATE_KEY;
+  if (processingPayouts) return { checked: 0, paid: 0, failed: 0, skipped: 'ja-rodando' };
+  processingPayouts = true;
+  const result = { checked: 0, paid: 0, processing: 0, failed: 0, waiting: 0 };
+  try {
+    const events = await db.prepare(`SELECT e.*, a.name AS organizer_name, a.email AS organizer_email,
+        a.pix_key AS organizer_pix_key, a.pix_key_type AS organizer_pix_key_type,
+        COALESCE(o.gross, 0) AS gross, COALESCE(o.fees, 0) AS fees
+      FROM events e JOIN accounts a ON a.id=e.owner_id
+      LEFT JOIN (SELECT event_id, SUM(total) AS gross, SUM(fee) AS fees FROM orders WHERE status='confirmado' GROUP BY event_id) o ON o.event_id=e.id
+      ORDER BY e.id ASC`).all();
+    for (const ev of events) {
+      const due = payoutDueAt(ev);
+      if (!due || due > now) continue; // ainda não deu 2 dias do evento
+      const gross = Math.round(Number(ev.gross || 0) * 100) / 100;
+      const fee = Math.round(Number(ev.fees || 0) * 100) / 100;
+      const amount = Math.round((gross - fee) * 100) / 100;
+      let payout = await db.prepare('SELECT * FROM payouts WHERE event_id=?').get(ev.id);
+      if (payout?.status === 'pago') {
+        // Só falta (re)enviar o e-mail de aviso, se ele falhou na hora.
+        if (Number(payout.email_sent) !== 1)
+          await sendPayoutEmail('pago', ev, { name: ev.organizer_name, email: ev.organizer_email }, payout, opts);
+        continue;
+      }
+      if (amount <= 0) continue; // sem venda confirmada (ou tudo reembolsado)
+      result.checked++;
+      const organizer = { id: ev.owner_id, name: ev.organizer_name, email: ev.organizer_email };
+      if (!payout) {
+        try {
+          const ins = await db.prepare(`INSERT INTO payouts (event_id,organizer_id,amount,gross,fee,status)
+            VALUES (?,?,?,?,?,'pendente')`).run(ev.id, ev.owner_id, amount, gross, fee);
+          payout = await db.prepare('SELECT * FROM payouts WHERE id=?').get(ins.lastInsertRowid);
+        } catch { payout = await db.prepare('SELECT * FROM payouts WHERE event_id=?').get(ev.id); }
+        if (!payout || payout.status === 'pago') continue;
+      }
+      // Valor recalculado a cada tentativa não paga (reembolso que entrou
+      // na janela dos 2 dias sai da conta).
+      payout.amount = amount; payout.gross = gross; payout.fee = fee;
+
+      const failWith = async (status, error, alertKind) => {
+        const changed = payout.error !== error || payout.status !== status;
+        await db.prepare(`UPDATE payouts SET amount=?,gross=?,fee=?,status=?,error=?,
+          owner_alert_email_sent=? WHERE id=?`)
+          .run(amount, gross, fee, status, error, changed ? 0 : Number(payout.owner_alert_email_sent || 0), payout.id);
+        payout.status = status; payout.error = error;
+        if (changed) payout.owner_alert_email_sent = 0;
+        result.failed++;
+        console.error(`repasse evento ${ev.id} (${money(amount)}): ${error}`);
+        if (alertKind) await sendPayoutEmail(alertKind, ev, organizer, payout, opts);
+      };
+
+      // Sem chave Pix do organizador: não repassa, avisa ele (1x) e espera.
+      const norm = normalizePixKey(ev.organizer_pix_key_type, ev.organizer_pix_key);
+      if (!norm.ok) {
+        await db.prepare(`UPDATE payouts SET amount=?,gross=?,fee=?,status='sem-chave',error=? WHERE id=?`)
+          .run(amount, gross, fee, 'Organizador sem chave Pix cadastrada (ou chave inválida).', payout.id);
+        payout.status = 'sem-chave'; result.waiting++;
+        await sendPayoutEmail('sem-chave', ev, organizer, payout, opts);
+        continue;
+      }
+      if (Number(payout.warn_email_sent) === 1)
+        await db.prepare('UPDATE payouts SET warn_email_sent=0 WHERE id=?').run(payout.id);
+      payout.pix_key = norm.key; payout.pix_key_type = norm.type;
+
+      if (amount < MP_PAYOUT_MIN) {
+        await failWith('falhou', `Repasse de ${money(amount)} é menor que o mínimo de ${money(MP_PAYOUT_MIN)} da API de Payouts do Mercado Pago — precisa repassar na mão.`, 'falha');
+        continue;
+      }
+      // Sem token ou sem chave de assinatura: NÃO chama a API (produção
+      // recusaria). Marca aguardando ativação e avisa o dono 1x por erro.
+      if (!token || !privateKey) {
+        await failWith('aguardando-ativacao',
+          !token ? 'Falta MP_ACCESS_TOKEN no servidor pra repassar.'
+                 : 'Falta ativar o Payouts: cadastrar a chave pública ed25519 com o time de integrações do Mercado Pago e pôr a privada em MP_PAYOUT_PRIVATE_KEY no Render. Sem isso o Mercado Pago recusa o envio em produção.',
+          'falha');
+        continue;
+      }
+
+      try {
+        // Já criado no MP e aguardando: só consulta o status, sem duplicar.
+        if (payout.mp_payout_id && payout.status === 'processando') {
+          const r = await fetchImpl(`https://api.mercadopago.com/v1/payouts/${encodeURIComponent(payout.mp_payout_id)}/transactions`,
+            { headers: { Authorization: 'Bearer ' + token } });
+          const data = await r.json().catch(() => ({}));
+          const tx = (data.transactions || [])[0] || data;
+          await settlePayoutTx(ev, organizer, payout, tx, r.status, opts, result, failWith);
+          continue;
+        }
+        // Nova tentativa (1ª vez ou depois de rejeição definitiva): nova
+        // referência/idempotência só aqui — retry de rede da MESMA
+        // tentativa reusa a referência gravada.
+        if (!payout.mp_external_reference || payout.status === 'falhou') {
+          const attempt = Number(payout.attempts || 0) + 1;
+          payout.attempts = attempt;
+          payout.mp_external_reference = `repasse-evento-${ev.id}-${attempt}`;
+          payout.mp_payout_id = '';
+          await db.prepare(`UPDATE payouts SET attempts=?,mp_external_reference=?,mp_payout_id='',
+            amount=?,gross=?,fee=?,pix_key=?,pix_key_type=?,status='processando',error='' WHERE id=?`)
+            .run(attempt, payout.mp_external_reference, amount, gross, fee, norm.key, norm.type, payout.id);
+        } else {
+          await db.prepare(`UPDATE payouts SET amount=?,gross=?,fee=?,pix_key=?,pix_key_type=?,status='processando' WHERE id=?`)
+            .run(amount, gross, fee, norm.key, norm.type, payout.id);
+        }
+        payout.status = 'processando';
+        const body = JSON.stringify(buildPayoutPayload(ev, payout));
+        const signature = signPayoutBody(body, privateKey);
+        const r = await fetchImpl('https://api.mercadopago.com/v1/payouts', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + token,
+            'Content-Type': 'application/json',
+            'X-Idempotency-Key': 'vemproevento-' + payout.mp_external_reference,
+            'X-test-token': 'false',
+            'X-enforce-signature': 'true',
+            'X-signature': signature,
+          },
+          body,
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data.id) {
+          // Rejeição na criação: próxima varredura tenta de novo (nova
+          // referência, pois esta pode ter sido registrada pelo MP).
+          await failWith('falhou', mpPayoutFriendlyError(data, r.status, (data.transactions || [])[0]), 'falha');
+          continue;
+        }
+        payout.mp_payout_id = String(data.id);
+        await db.prepare("UPDATE payouts SET mp_payout_id=?,status='processando' WHERE id=?").run(payout.mp_payout_id, payout.id);
+        const tx = (data.transactions || [])[0] || {};
+        await settlePayoutTx(ev, organizer, payout, tx, r.status, opts, result, failWith);
+      } catch (e) {
+        // Rede/timeout: resultado desconhecido — mantém 'processando' com
+        // a mesma referência/idempotência; a próxima varredura consulta
+        // ou repete a MESMA tentativa sem duplicar o Pix.
+        console.error(`repasse evento ${ev.id}: erro de rede (${e.message}) — tenta de novo na próxima varredura`);
+        result.failed++;
+      }
+    }
+    if (result.checked) console.log(`repasse automático: ${result.checked} evento(s) vencido(s), ${result.paid} pago(s), ${result.processing} processando, ${result.waiting} sem chave, ${result.failed} falha(s)`);
+  } catch (e) { console.error('repasse automático falhou:', e.message); }
+  finally { processingPayouts = false; }
+  return result;
+}
+
+// Fecha o destino de uma transação do Payouts conforme o status do MP.
+async function settlePayoutTx(ev, organizer, payout, tx, httpStatus, opts, result, failWith) {
+  const st = String(tx?.status || '').toLowerCase();
+  if (st === 'success' || st === 'processed') {
+    await db.prepare(`UPDATE payouts SET status='pago',paid_at=?,error='',amount=?,gross=?,fee=?,
+      pix_key=?,pix_key_type=? WHERE id=?`)
+      .run(nowStamp(opts.now || Date.now()), payout.amount, payout.gross, payout.fee, payout.pix_key, payout.pix_key_type, payout.id);
+    payout.status = 'pago'; payout.paid_at = nowStamp(opts.now || Date.now());
+    result.paid++;
+    console.log(`repasse evento ${ev.id}: ${money(payout.amount)} via Pix pra ${maskPixKey(payout.pix_key_type, payout.pix_key)} (payout ${payout.mp_payout_id})`);
+    await sendPayoutEmail('pago', ev, organizer, payout, opts);
+    return;
+  }
+  if (['rejected', 'error', 'failed', 'canceled', 'refunded'].includes(st)) {
+    await failWith('falhou', mpPayoutFriendlyError({}, httpStatus, tx), 'falha');
+    return;
+  }
+  // created/approved/in_process/pending/transaction_in_process (ou sem
+  // status na resposta): aceito e a caminho — próxima varredura consulta.
+  result.processing++;
+  console.log(`repasse evento ${ev.id}: enviado ao Mercado Pago, aguardando confirmação (status ${st || 'sem status'})`);
 }
 
 async function confirmOrder(order) {
@@ -1672,14 +2061,56 @@ const server = http.createServer(async (req, res) => {
         LEFT JOIN (SELECT o2.event_id, COUNT(*) AS sold FROM tickets t JOIN orders o2 ON o2.id=t.order_id WHERE o2.status='confirmado' GROUP BY o2.event_id) tk ON tk.event_id=e.id
         LEFT JOIN (SELECT event_id, SUM(total) AS gross, SUM(fee) AS fees FROM orders WHERE status='confirmado' GROUP BY event_id) o ON o.event_id=e.id
         WHERE e.owner_id=? ORDER BY e.id DESC`).all(user.id);
+      const payoutRows = await db.prepare('SELECT * FROM payouts WHERE organizer_id=?').all(user.id);
+      const payoutByEvent = Object.fromEntries(payoutRows.map(r => [r.event_id, r]));
+      const pixMsg = url.searchParams.get('pix') === 'ok'
+        ? '<p class="ok">✅ Chave Pix salva! Teu repasse cai nela automaticamente 2 dias depois de cada evento.</p>'
+        : url.searchParams.get('pix') ? `<p class="err">${esc(url.searchParams.get('pix'))}</p>` : '';
+      const hasPix = Boolean(user.pix_key && user.pix_key_type);
+      const repasseLine = e => {
+        const po = payoutByEvent[e.id];
+        const amount = Math.round((Number(e.gross || 0) - Number(e.fees || 0)) * 100) / 100;
+        const due = payoutDueAt(e);
+        if (po?.status === 'pago') return `<p>💰 <b>Repasse: ${money(po.amount)} em ${fmtDayMonth(Date.parse(String(po.paid_at).replace(' ', 'T') + '-03:00') || due || Date.now())}</b> via Pix ✅</p>`;
+        if (po?.status === 'processando') return `<p>💸 Repasse de <b>${money(po.amount)}</b> enviado, confirmando no banco…</p>`;
+        if (!hasPix && amount > 0) return `<p class="err">⚠️ Repasse de <b>${money(amount)}</b> ${due && due <= Date.now() ? 'aguardando' : 'previsto pra ' + (due ? fmtDayMonth(due) : '')} — <b>cadastra tua chave Pix aqui em cima pra receber</b>.</p>`;
+        if (po && ['falhou', 'aguardando-ativacao'].includes(po.status)) return `<p>💸 Repasse de <b>${money(po.amount)}</b> tentando de novo automaticamente (a cada 1h). Se demorar, chama o suporte do VemProEvento.</p>`;
+        return `<p>💰 Repasse: <b>${money(amount)}</b> previsto pra <b>${due ? fmtDayMonth(due) : '2 dias após o evento'}</b> (90% via Pix, automático)</p>`;
+      };
       return send(layout('Organizar', `<h1>Oi, ${esc(user.name)}! 👋</h1>
         <p><a class="btn" href="/organizar/novo">+ Criar meu evento</a> <a class="btn" href="/organizar/checkin">Check-in na portaria</a></p>
-        <p class="muted">Taxa VemProEvento: 10% só quando vende. Repasse em até 2 dias úteis após o evento.</p>
+        <p class="muted">Taxa VemProEvento: 10% só quando vende. <b>Repasse automático:</b> 2 dias depois do evento, 90% das vendas cai via Pix na tua chave — sem tu precisar pedir.</p>
+        ${pixMsg}
+        <form method="post" action="/organizar/chave-pix" class="card">
+          <h3 style="margin-top:0">💸 Tua chave Pix pra receber o repasse</h3>
+          ${hasPix ? `<p>Chave cadastrada: <b>${esc(PIX_KEY_TYPES[user.pix_key_type] || user.pix_key_type)} · ${esc(maskPixKey(user.pix_key_type, user.pix_key))}</b></p>`
+                   : '<p class="err">⚠️ Sem chave Pix cadastrada, teu repasse fica esperando. Cadastra aqui:</p>'}
+          <label>Tipo da chave<select name="pix_key_type">
+            ${Object.entries(PIX_KEY_TYPES).map(([v, label]) => `<option value="${v}"${user.pix_key_type === v ? ' selected' : ''}>${label}</option>`).join('')}
+          </select></label>
+          <label>Chave Pix<input name="pix_key" placeholder="CPF, CNPJ, e-mail, telefone com DDD ou chave aleatória" value="${esc(user.pix_key || '')}" required></label>
+          <button>${hasPix ? 'Trocar chave Pix' : 'Salvar chave Pix'}</button>
+          <p class="muted">Confere bem a chave: o repasse vai pra conta dela. Dá pra trocar quando quiser — vale pros próximos repasses.</p>
+        </form>
         ${events.map(e => `<div class="card">${coverHtml(e)}<h3>${esc(e.title)}</h3>
           <p>${esc(e.date)} ${esc(e.time)} · ${esc(e.city)}</p>
           <p>Ingressos vendidos: <b>${e.sold}</b> · Bruto: <b>${money(e.gross)}</b> · Taxa: ${money(e.fees)} · Teu repasse: <b>${money(e.gross - e.fees)}</b></p>
+          ${repasseLine(e)}
           <p><a href="/evento/${e.id}">Ver página pública</a> · <a href="/organizar/editar/${e.id}">Editar</a> · <a href="/organizar/pedidos/${e.id}">Pedidos e reembolsos</a></p>
           <form method="post" action="/organizar/excluir/${e.id}" onsubmit="return confirm('Excluir o evento ${esc(e.title)}? Não tem volta.')"><button class="btn-danger">Excluir evento</button></form></div>`).join('') || '<p>Nenhum evento ainda.</p>'}`, user));
+    }
+
+    if (url.pathname === '/organizar/chave-pix' && req.method === 'POST') {
+      if (!user) return redirect('/entrar');
+      const f = await parseBody(req);
+      const norm = normalizePixKey(f.pix_key_type, f.pix_key);
+      if (!norm.ok) return redirect('/organizar?pix=' + encodeURIComponent(norm.error));
+      await db.prepare('UPDATE accounts SET pix_key=?,pix_key_type=? WHERE id=?').run(norm.key, norm.type, user.id);
+      // Chave nova: libera aviso futuro de "sem chave" e tenta repassar
+      // na hora o que já venceu (sem esperar a varredura de 1h).
+      await db.prepare("UPDATE payouts SET warn_email_sent=0 WHERE organizer_id=? AND status='sem-chave'").run(user.id);
+      processPayouts().catch(e => console.error('repasse automático:', e.message));
+      return redirect('/organizar?pix=ok');
     }
 
     if (url.pathname === '/organizar/novo') {
@@ -1850,6 +2281,12 @@ if (require.main === module) {
   resendPendingEmails().catch(e => console.error('reenvio de e-mail:', e.message));
   setInterval(() => resendPendingEmails().catch(e => console.error('reenvio de e-mail:', e.message)),
     Number(process.env.EMAIL_RESEND_INTERVAL_MS) || 10 * 60 * 1000).unref();
+  // Repasse automático (90% via Pix, 2 dias após o evento): varre ao
+  // subir e a cada 1h. Sem MP_PAYOUT_PRIVATE_KEY/ativação do Payouts,
+  // marca aguardando e avisa o dono — não tenta enviar sem assinatura.
+  processPayouts().catch(e => console.error('repasse automático:', e.message));
+  setInterval(() => processPayouts().catch(e => console.error('repasse automático:', e.message)),
+    Number(process.env.PAYOUT_INTERVAL_MS) || 60 * 60 * 1000).unref();
 })();
 }
-module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundNoticeEmail, sendRefundNoticeEmail, requestRefund, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage, buildPasswordResetEmail, requestPasswordReset, resetPassword, forgotPage, resetPage };
+module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundNoticeEmail, sendRefundNoticeEmail, requestRefund, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage, buildPasswordResetEmail, requestPasswordReset, resetPassword, forgotPage, resetPage, processPayouts, buildPayoutPayload, normalizePixKey, maskPixKey, payoutDueAt, signPayoutBody, buildPayoutPaidEmail };
