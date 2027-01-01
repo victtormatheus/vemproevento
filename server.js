@@ -82,7 +82,7 @@ const db = {
 };
 
 const DDL = pool ? `
-CREATE TABLE IF NOT EXISTS accounts (id SERIAL PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
+CREATE TABLE IF NOT EXISTS accounts (id SERIAL PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS password_resets (id SERIAL PRIMARY KEY, account_id INTEGER, code_hash TEXT, expires_ms BIGINT, created_ms BIGINT, attempts INTEGER DEFAULT 0, used INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS events (id SERIAL PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS ticket_types (id SERIAL PRIMARY KEY, event_id INTEGER
 CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, refunded_at TEXT DEFAULT '', mp_refund_id TEXT DEFAULT '', refund_email_sent INTEGER DEFAULT 0, refund_requested_at TEXT DEFAULT '', refund_request_reason TEXT DEFAULT '', refund_request_status TEXT DEFAULT '', refund_decided_at TEXT DEFAULT '', refund_request_email_sent INTEGER DEFAULT 0, refund_refused_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
 CREATE TABLE IF NOT EXISTS tickets (id SERIAL PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
 ` : `
-CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS password_resets (id INTEGER PRIMARY KEY, account_id INTEGER, code_hash TEXT, expires_ms INTEGER, created_ms INTEGER, attempts INTEGER DEFAULT 0, used INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -138,6 +138,17 @@ async function initDb() {
   try { await db.exec(pool
     ? "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pix_key TEXT DEFAULT ''"
     : "ALTER TABLE accounts ADD COLUMN pix_key TEXT DEFAULT ''"); } catch {}
+  // Marca de dono do site gravada na conta (is_owner): o dono é
+  // reconhecido pelo e-mail (OWNER_EMAIL/SMTP_FROM), mas se ele trocar
+  // o e-mail da conta dele no Admin, continua dono pela marca — senão
+  // perdia o /admin na hora. Só MARCA quem bate com o e-mail do dono;
+  // nunca desmarca (depois da troca o e-mail não bate mais).
+  try { await db.exec(pool
+    ? 'ALTER TABLE accounts ADD COLUMN IF NOT EXISTS is_owner INTEGER DEFAULT 0'
+    : 'ALTER TABLE accounts ADD COLUMN is_owner INTEGER DEFAULT 0'); } catch {}
+  if (ownerEmail()) {
+    try { await db.prepare('UPDATE accounts SET is_owner=1 WHERE LOWER(email)=LOWER(?)').run(ownerEmail()); } catch {}
+  }
   // Repasses: 1 linha por evento (event_id UNIQUE = nunca repassa 2x).
   await db.exec(pool ? `
 CREATE TABLE IF NOT EXISTS payouts (id SERIAL PRIMARY KEY, event_id INTEGER UNIQUE, organizer_id INTEGER, amount REAL DEFAULT 0, gross REAL DEFAULT 0, fee REAL DEFAULT 0, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', status TEXT DEFAULT 'pendente', mp_payout_id TEXT DEFAULT '', mp_external_reference TEXT DEFAULT '', error TEXT DEFAULT '', attempts INTEGER DEFAULT 0, email_sent INTEGER DEFAULT 0, warn_email_sent INTEGER DEFAULT 0, owner_alert_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')), paid_at TEXT DEFAULT '');`
@@ -230,14 +241,49 @@ const coverFields = (e = {}) => `
 
 // ---- Área do dono do site (admin) ----
 // O dono é a conta cujo e-mail é o OWNER_EMAIL (env var); sem ela, o
-// SMTP_FROM (o e-mail que o site usa pra enviar é o do dono). Só essa
-// conta vê o link Admin no menu e abre /admin — organizador/comprador
-// comum recebe 404, como se a página não existisse.
+// SMTP_FROM (o e-mail que o site usa pra enviar é o do dono). A marca
+// is_owner gravada na conta também vale: se o dono trocar o e-mail da
+// conta dele (ferramenta no Admin), continua dono mesmo o e-mail novo
+// não batendo mais com OWNER_EMAIL/SMTP_FROM. Só essa conta vê o link
+// Admin no menu e abre /admin — organizador/comprador comum recebe
+// 404, como se a página não existisse.
 const ownerEmail = (env = process.env) =>
   String(env.OWNER_EMAIL || env.SMTP_FROM || '').trim().toLowerCase();
 const isSiteOwner = (user, env = process.env) =>
-  Boolean(user?.email) && ownerEmail(env) !== '' &&
-  String(user.email).trim().toLowerCase() === ownerEmail(env);
+  Boolean(user) && (Number(user.is_owner) === 1 ||
+    (Boolean(user.email) && ownerEmail(env) !== '' &&
+     String(user.email).trim().toLowerCase() === ownerEmail(env)));
+
+const validEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || '').trim());
+
+// Troca o e-mail de uma conta (ferramenta do Admin, só o dono chama).
+// Pra quem esqueceu a senha e o e-mail antigo não presta mais: troca
+// pro e-mail bom e recupera a senha por ele ("Esqueci minha senha").
+// Valida formato, conta existente e e-mail novo livre (sem diferenciar
+// maiúsculas). Sessões antigas da conta caem (menos a de quem está
+// fazendo a troca, se for a própria conta) e códigos de recuperação
+// pendentes são apagados. Se a conta for a do dono, a marca is_owner
+// é gravada junto — ele não perde o Admin com o e-mail novo.
+async function changeAccountEmail(currentEmail, newEmail, opts = {}) {
+  const from = String(currentEmail || '').trim().toLowerCase();
+  const to = String(newEmail || '').trim().toLowerCase();
+  if (!validEmail(from)) return { ok: false, error: 'Digita o e-mail atual da conta certinho.' };
+  if (!validEmail(to)) return { ok: false, error: 'O e-mail novo não parece válido — confere e tenta de novo.' };
+  if (from === to) return { ok: false, error: 'O e-mail novo é igual ao atual — não mudou nada.' };
+  const account = await db.prepare('SELECT * FROM accounts WHERE LOWER(email)=LOWER(?)').get(from);
+  if (!account) return { ok: false, error: `Não achei conta com o e-mail ${from}.` };
+  const taken = await db.prepare('SELECT id FROM accounts WHERE LOWER(email)=LOWER(?) AND id<>?').get(to, account.id);
+  if (taken) return { ok: false, error: `Já tem outra conta com o e-mail ${to} — usa outro e-mail.` };
+  const keepOwner = isSiteOwner(account) ? 1 : Number(account.is_owner || 0);
+  await db.prepare('UPDATE accounts SET email=?, is_owner=? WHERE id=?').run(to, keepOwner, account.id);
+  if (opts.keepSessionToken)
+    await db.prepare('DELETE FROM sessions WHERE account_id=? AND token<>?').run(account.id, opts.keepSessionToken);
+  else
+    await db.prepare('DELETE FROM sessions WHERE account_id=?').run(account.id);
+  await db.prepare('DELETE FROM password_resets WHERE account_id=?').run(account.id);
+  console.log(`admin: e-mail da conta ${account.id} trocado de ${account.email} pra ${to}`);
+  return { ok: true, account: { ...account, email: to, is_owner: keepOwner }, oldEmail: account.email, newEmail: to };
+}
 
 function layout(title, body, user) {
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1861,7 +1907,14 @@ function parseBody(req) {
 const cookies = req => Object.fromEntries((req.headers.cookie || '').split(';').map(s => s.trim().split('=').map(decodeURIComponent)).filter(a => a[0]));
 async function currentUser(req) {
   const t = cookies(req).sess; if (!t) return null;
-  return await db.prepare('SELECT a.* FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token=?').get(t) || null;
+  const user = await db.prepare('SELECT a.* FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token=?').get(t) || null;
+  // Conta do dono pelo e-mail (OWNER_EMAIL/SMTP_FROM) ganha a marca
+  // is_owner gravada — assim, se ele trocar o e-mail no Admin, não
+  // perde o /admin. Cobre conta criada depois da subida do servidor.
+  if (user && Number(user.is_owner) !== 1 && isSiteOwner(user)) {
+    try { await db.prepare('UPDATE accounts SET is_owner=1 WHERE id=?').run(user.id); user.is_owner = 1; } catch {}
+  }
+  return user;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -2368,6 +2421,18 @@ const server = http.createServer(async (req, res) => {
       return redirect('/admin?excluido=' + encodeURIComponent(ev.title));
     }
 
+    // Trocar o e-mail de uma conta (só o dono) — ex.: dono esqueceu a
+    // senha e o e-mail antigo não presta; troca pro e-mail bom e
+    // recupera a senha por ele. Nada é trocado sozinho na subida.
+    if (url.pathname === '/admin/trocar-email' && req.method === 'POST') {
+      if (!isSiteOwner(user)) return send(layout('Não achei', '<p>Página não encontrada.</p>', user), 404);
+      const f = await parseBody(req);
+      const r = await changeAccountEmail(f.email_atual, f.email_novo,
+        { keepSessionToken: cookies(req).sess || '' });
+      if (!r.ok) return redirect('/admin?erro=' + encodeURIComponent(r.error));
+      return redirect('/admin?email_trocado=' + encodeURIComponent(`${r.oldEmail} → ${r.newEmail}`));
+    }
+
     if (url.pathname === '/admin' && req.method === 'GET') {
       if (!isSiteOwner(user)) return send(layout('Não achei', '<p>Página não encontrada.</p>', user), 404);
       const events = await db.prepare(`SELECT e.id, e.title, e.date, e.time, e.city, e.owner_id,
@@ -2415,6 +2480,7 @@ const server = http.createServer(async (req, res) => {
         : url.searchParams.get('pago') === 'ja'
         ? '<p class="ok">Esse repasse já estava marcado como pago — nada foi duplicado.</p>'
         : url.searchParams.get('excluido') ? `<p class="ok">🗑️ Evento "${esc(url.searchParams.get('excluido'))}" excluído.</p>`
+        : url.searchParams.get('email_trocado') ? `<p class="ok">✉️ E-mail trocado: ${esc(url.searchParams.get('email_trocado'))}. Agora a pessoa entra e recupera a senha pelo e-mail novo.</p>`
         : url.searchParams.get('erro') ? `<p class="err">${esc(url.searchParams.get('erro'))}</p>` : '';
       return send(layout('Admin', `<h1>👑 Área do dono</h1>
         <p class="muted">Tudo do VemProEvento num lugar só: vendas, tua taxa e quem tu tem que pagar.</p>
@@ -2422,6 +2488,14 @@ const server = http.createServer(async (req, res) => {
         <div class="card"><h3 style="margin-top:0">💰 Resumo</h3>
           <p>Total vendido: <b>${money(totalSold)}</b> · Tua taxa (10%): <b>${money(totalFees)}</b></p>
           <p>A repassar pros organizadores: <b>${money(totalToPay)}</b> · Já repassado: <b>${money(totalPaid)}</b></p>
+        </div>
+        <div class="card"><h3 style="margin-top:0">✉️ Trocar e-mail de uma conta</h3>
+          <p class="muted">Pra quem esqueceu a senha e o e-mail antigo não presta mais: troca pro e-mail bom e a pessoa recupera a senha por ele em <b>Entrar → Esqueci minha senha</b>. As sessões antigas da conta caem.</p>
+          <form method="post" action="/admin/trocar-email"
+            onsubmit="return confirm('Trocar o e-mail dessa conta? O login e a recuperação de senha passam a ser pelo e-mail novo.')">
+            <label>E-mail atual da conta<input name="email_atual" type="email" required placeholder="email-antigo@exemplo.com"></label>
+            <label>E-mail novo<input name="email_novo" type="email" required placeholder="email-novo@exemplo.com"></label>
+            <button>Trocar e-mail</button></form>
         </div>
         <h2>💸 Quem pagar (${toPay.length})</h2>
         <p class="muted">Repasse vence <b>3 dias depois do evento</b>. Enquanto o repasse automático não estiver ativado no Mercado Pago, faz o Pix na mão pra chave do organizador e toca em <b>Marcar como pago</b> — fica registrado e ele recebe o e-mail de aviso.</p>
@@ -2489,4 +2563,4 @@ if (require.main === module) {
     Number(process.env.PAYOUT_INTERVAL_MS) || 60 * 60 * 1000).unref();
 })();
 }
-module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundNoticeEmail, sendRefundNoticeEmail, requestRefund, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage, buildPasswordResetEmail, requestPasswordReset, resetPassword, forgotPage, resetPage, processPayouts, buildPayoutPayload, normalizePixKey, maskPixKey, payoutDueAt, signPayoutBody, buildPayoutPaidEmail, ownerEmail, isSiteOwner, markPayoutPaidManually, deleteEventCascade, cleanupOrphanTestEvents };
+module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundNoticeEmail, sendRefundNoticeEmail, requestRefund, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage, buildPasswordResetEmail, requestPasswordReset, resetPassword, forgotPage, resetPage, processPayouts, buildPayoutPayload, normalizePixKey, maskPixKey, payoutDueAt, signPayoutBody, buildPayoutPaidEmail, ownerEmail, isSiteOwner, markPayoutPaidManually, deleteEventCascade, cleanupOrphanTestEvents, validEmail, changeAccountEmail };
