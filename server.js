@@ -716,17 +716,17 @@ CREATE TABLE IF NOT EXISTS accounts (id SERIAL PRIMARY KEY, name TEXT, email TEX
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS password_resets (id SERIAL PRIMARY KEY, account_id INTEGER, code_hash TEXT, expires_ms BIGINT, created_ms BIGINT, attempts INTEGER DEFAULT 0, used INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS events (id SERIAL PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
-CREATE TABLE IF NOT EXISTS ticket_types (id SERIAL PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER);
+CREATE TABLE IF NOT EXISTS ticket_types (id SERIAL PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER, sort_order INTEGER DEFAULT 0, starts_at TEXT DEFAULT '', ends_at TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS orders (id SERIAL PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, refunded_at TEXT DEFAULT '', mp_refund_id TEXT DEFAULT '', refund_email_sent INTEGER DEFAULT 0, refund_requested_at TEXT DEFAULT '', refund_request_reason TEXT DEFAULT '', refund_request_status TEXT DEFAULT '', refund_decided_at TEXT DEFAULT '', refund_request_email_sent INTEGER DEFAULT 0, refund_refused_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')));
-CREATE TABLE IF NOT EXISTS tickets (id SERIAL PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
+CREATE TABLE IF NOT EXISTS tickets (id SERIAL PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, ticket_type_id INTEGER DEFAULT 0, used INTEGER DEFAULT 0, used_at TEXT);
 ` : `
 CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, email TEXT UNIQUE, pass_hash TEXT, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id INTEGER);
 CREATE TABLE IF NOT EXISTS password_resets (id INTEGER PRIMARY KEY, account_id INTEGER, code_hash TEXT, expires_ms INTEGER, created_ms INTEGER, attempts INTEGER DEFAULT 0, used INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, owner_id INTEGER, title TEXT, description TEXT DEFAULT '', date TEXT, time TEXT DEFAULT '', city TEXT DEFAULT '', venue TEXT DEFAULT '', category TEXT DEFAULT 'Festas e Shows', cover TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS ticket_types (id INTEGER PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER);
+CREATE TABLE IF NOT EXISTS ticket_types (id INTEGER PRIMARY KEY, event_id INTEGER, name TEXT, price REAL, qty INTEGER, sort_order INTEGER DEFAULT 0, starts_at TEXT DEFAULT '', ends_at TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, code TEXT UNIQUE, event_id INTEGER, buyer_name TEXT, buyer_email TEXT, total REAL, fee REAL, status TEXT DEFAULT 'pendente', mp_preference_id TEXT DEFAULT '', mp_payment_id TEXT DEFAULT '', payment_method TEXT DEFAULT '', pix_qr_code TEXT DEFAULT '', pix_qr_base64 TEXT DEFAULT '', pix_expires_at TEXT DEFAULT '', mp_init_point TEXT DEFAULT '', email_sent INTEGER DEFAULT 0, refunded_at TEXT DEFAULT '', mp_refund_id TEXT DEFAULT '', refund_email_sent INTEGER DEFAULT 0, refund_requested_at TEXT DEFAULT '', refund_request_reason TEXT DEFAULT '', refund_request_status TEXT DEFAULT '', refund_decided_at TEXT DEFAULT '', refund_request_email_sent INTEGER DEFAULT 0, refund_refused_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, used INTEGER DEFAULT 0, used_at TEXT);
+CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, order_id INTEGER, code TEXT UNIQUE, ticket_type_name TEXT, ticket_type_id INTEGER DEFAULT 0, used INTEGER DEFAULT 0, used_at TEXT);
 `;
 
 async function initDb() {
@@ -779,6 +779,23 @@ async function initDb() {
   if (ownerEmail()) {
     try { await db.prepare('UPDATE accounts SET is_owner=1 WHERE LOWER(email)=LOWER(?)').run(ownerEmail()); } catch {}
   }
+  // Virada de lote automática: cada linha de ticket_types é um lote
+  // (nome, preço, quantidade). sort_order = ordem dos lotes (0,1,2…);
+  // starts_at/ends_at = janela opcional do lote em ISO UTC
+  // ('' = sem limite). tickets.ticket_type_id liga o ingresso ao lote
+  // de onde saiu — é o que conta o estoque vendido de cada lote e o
+  // que faz o reembolso devolver a vaga pro lote certo. Bancos que já
+  // existem ganham as colunas aqui; eventos antigos (preço único, sem
+  // janela, sort_order 0) seguem vendendo igual, só que agora com
+  // teto de estoque de verdade.
+  for (const [table, col, type] of [['ticket_types', 'sort_order', 'INTEGER DEFAULT 0'],
+                                    ['ticket_types', 'starts_at', "TEXT DEFAULT ''"],
+                                    ['ticket_types', 'ends_at', "TEXT DEFAULT ''"],
+                                    ['tickets', 'ticket_type_id', 'INTEGER DEFAULT 0']]) {
+    try { await db.exec(pool
+      ? `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${col} ${type}`
+      : `ALTER TABLE ${table} ADD COLUMN ${col} ${type}`); } catch {}
+  }
   // Repasses: 1 linha por evento (event_id UNIQUE = nunca repassa 2x).
   await db.exec(pool ? `
 CREATE TABLE IF NOT EXISTS payouts (id SERIAL PRIMARY KEY, event_id INTEGER UNIQUE, organizer_id INTEGER, amount REAL DEFAULT 0, gross REAL DEFAULT 0, fee REAL DEFAULT 0, pix_key TEXT DEFAULT '', pix_key_type TEXT DEFAULT '', status TEXT DEFAULT 'pendente', mp_payout_id TEXT DEFAULT '', mp_external_reference TEXT DEFAULT '', error TEXT DEFAULT '', attempts INTEGER DEFAULT 0, email_sent INTEGER DEFAULT 0, warn_email_sent INTEGER DEFAULT 0, owner_alert_email_sent INTEGER DEFAULT 0, created_at TEXT DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')), paid_at TEXT DEFAULT '');`
@@ -826,6 +843,205 @@ async function cleanupOrphanTestEvents() {
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ---- Virada de lote automática ----
+// Cada ticket_types é um lote: nome, preço, quantidade (qty = teto do
+// lote) e janela opcional (starts_at/ends_at em ISO UTC; '' = sem
+// limite). O sistema vende UM lote por vez — o primeiro da ordem
+// (sort_order, depois id) que ainda tem vaga e está dentro da janela.
+// Esgotou a quantidade ou chegou a data/hora de virada (ends_at),
+// o próximo lote passa a vender sozinho, sem ninguém apertar nada:
+// a decisão é tomada na hora de exibir e de comprar, comparando com
+// o relógio — não tem cron pra atrasar nem estado pra dessincronizar.
+// starts_at serve pra segurar um lote até uma data (ex.: lote 2 só
+// abre dia 10); antes disso ele aparece como "em breve" e o lote
+// anterior continua vendendo mesmo se já tiver vencido a data dele?
+// NÃO: vencido é vencido — se o lote atual passou do ends_at e o
+// próximo ainda não abriu, a venda pausa ("vendas abrem em…") em vez
+// de vender pelo preço velho. É o comportamento de virada por data.
+//
+// Estoque: conta ingresso de pedido CONFIRMADO + pedido PENDENTE
+// criado há pouco (reserva enquanto a pessoa paga: Pix vale 30 min,
+// então 35 min de reserva cobre; cartão no Checkout Pro também).
+// Pendente velho não segura vaga pra sempre — libera sozinho.
+// Reembolsado não conta: a vaga volta pro lote de onde saiu (o
+// ticket_type_id gravado no ingresso), mesmo que o lote já tenha
+// virado por data — aí a vaga simplesmente não volta a vender,
+// porque a janela fechou. Ingresso antigo sem ticket_type_id
+// (antes dos lotes) não entra na conta de nenhum lote.
+const LOT_HOLD_MS = Number(process.env.LOT_HOLD_MS) || 35 * 60 * 1000;
+const lotNowMs = () => {
+  const fake = Number(process.env.LOT_NOW_MS);
+  return Number.isFinite(fake) && fake > 0 ? fake : Date.now();
+};
+// Data/hora do formulário (datetime-local, horário de Brasília) ->
+// ISO UTC pra guardar. '' continua ''. Inválida devolve null.
+function lotDateToIso(v) {
+  v = String(v || '').trim();
+  if (!v) return '';
+  const m = v.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!m) return null;
+  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] + 3, +m[5]); // Brasília = UTC-3
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+// ISO UTC guardado -> valor do input datetime-local (Brasília).
+function lotIsoToLocal(iso) {
+  const ms = Date.parse(iso || '');
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms - 3 * 3600 * 1000).toISOString().slice(0, 16);
+}
+const lotFmtWhen = iso => {
+  const local = lotIsoToLocal(iso);
+  if (!local) return '';
+  const [d, h] = local.split('T');
+  const [y, mo, da] = d.split('-');
+  return `${da}/${mo}/${y} às ${h}`;
+};
+// Situação de cada lote agora: vendido (confirmado), reservado
+// (pendente recente), restante, e o estado pra tela/compra:
+// 'vendendo' (é o lote atual), 'esgotado', 'encerrado' (passou a
+// data de virada), 'em-breve' (ainda não abriu) ou 'aguardando'
+// (tem vaga e janela aberta, mas um lote anterior ainda vende).
+async function lotsWithStatus(eventId, nowMs = lotNowMs()) {
+  const lots = await db.prepare(
+    'SELECT * FROM ticket_types WHERE event_id=? ORDER BY sort_order, id').all(eventId);
+  if (!lots.length) return { lots: [], current: null, nextOpening: null };
+  const holdCutoff = new Date(nowMs - LOT_HOLD_MS).toISOString().slice(0, 19).replace('T', ' ');
+  const counts = await db.prepare(
+    `SELECT t.ticket_type_id AS lot_id,
+       SUM(CASE WHEN o.status='confirmado' THEN 1 ELSE 0 END) AS sold,
+       SUM(CASE WHEN o.status='pendente' AND o.created_at >= ? THEN 1 ELSE 0 END) AS held
+     FROM tickets t JOIN orders o ON o.id=t.order_id
+     WHERE o.event_id=? AND t.ticket_type_id > 0
+     GROUP BY t.ticket_type_id`).all(holdCutoff, eventId);
+  const byLot = Object.fromEntries(counts.map(c => [c.lot_id, c]));
+  let current = null, nextOpening = null;
+  for (const lot of lots) {
+    lot.sold = Number(byLot[lot.id]?.sold || 0);
+    lot.held = Number(byLot[lot.id]?.held || 0);
+    lot.remaining = Math.max(0, (Number(lot.qty) || 0) - lot.sold - lot.held);
+    const startsMs = lot.starts_at ? Date.parse(lot.starts_at) : NaN;
+    const endsMs = lot.ends_at ? Date.parse(lot.ends_at) : NaN;
+    if (Number.isFinite(endsMs) && nowMs >= endsMs) lot.state = 'encerrado';
+    else if (lot.remaining <= 0) lot.state = 'esgotado';
+    else if (Number.isFinite(startsMs) && nowMs < startsMs) {
+      lot.state = 'em-breve';
+      if (!nextOpening || startsMs < Date.parse(nextOpening.starts_at)) nextOpening = lot;
+    } else if (!current) { lot.state = 'vendendo'; current = lot; }
+    else lot.state = 'aguardando';
+  }
+  return { lots, current, nextOpening };
+}
+// Lê os lotes do formulário do organizador (lot_name_0, lot_price_0,
+// lot_qty_0, lot_starts_0, lot_ends_0, lot_id_0…). Linha totalmente
+// vazia é ignorada. Devolve { lots } ou { error } em português.
+function parseLotsForm(f) {
+  const lots = [];
+  for (let i = 0; i < 20; i++) {
+    const name = String(f['lot_name_' + i] ?? '').trim();
+    const priceRaw = String(f['lot_price_' + i] ?? '').trim();
+    const qtyRaw = String(f['lot_qty_' + i] ?? '').trim();
+    if (!name && !priceRaw && !qtyRaw) continue;
+    const price = Number(priceRaw.replace(/\./g, '').replace(',', '.')) || 0;
+    const qty = Math.floor(Number(qtyRaw) || 0);
+    if (price < 0) return { error: `O preço do lote "${name || i + 1}" não pode ser negativo.` };
+    if (price > 0 && price < MP_MIN_PAID)
+      return { error: `Ingresso pago tem que ser R$ 1,00 ou mais — abaixo disso o Mercado Pago esconde o Pix. Ajusta o lote "${name || 'Lote ' + (i + 1)}" ou coloca 0 (grátis).` };
+    if (qty < 1) return { error: `A quantidade do lote "${name || 'Lote ' + (i + 1)}" tem que ser pelo menos 1.` };
+    const starts_at = lotDateToIso(f['lot_starts_' + i]);
+    const ends_at = lotDateToIso(f['lot_ends_' + i]);
+    if (starts_at === null || ends_at === null)
+      return { error: `Data/hora inválida no lote "${name || 'Lote ' + (i + 1)}" — confere o campo de virada.` };
+    if (starts_at && ends_at && Date.parse(ends_at) <= Date.parse(starts_at))
+      return { error: `No lote "${name || 'Lote ' + (i + 1)}", a data de virada tem que ser depois da data de abertura.` };
+    lots.push({
+      id: Number(f['lot_id_' + i]) || 0,
+      name: name || 'Lote ' + (lots.length + 1),
+      price: Math.round(price * 100) / 100, qty, starts_at, ends_at,
+    });
+  }
+  if (!lots.length) return { error: 'Cadastra pelo menos 1 lote (nome, preço e quantidade).' };
+  return { lots };
+}
+// Grava os lotes do evento na ordem do formulário. Lote que já tem
+// ingresso vendido/reservado nunca é apagado nem encolhe abaixo do
+// já vendido — senão o estoque e o reembolso perdem a referência.
+// Lote removido do formulário sem nenhuma venda some; com venda,
+// fica no fim da fila com a quantidade travada no vendido.
+async function saveLots(eventId, lots) {
+  const existing = await db.prepare('SELECT * FROM ticket_types WHERE event_id=?').all(eventId);
+  const soldRows = await db.prepare(
+    `SELECT t.ticket_type_id AS lot_id, COUNT(*) AS c FROM tickets t
+     JOIN orders o ON o.id=t.order_id
+     WHERE o.event_id=? AND t.ticket_type_id > 0 AND o.status IN ('confirmado','pendente')
+     GROUP BY t.ticket_type_id`).all(eventId);
+  const committed = Object.fromEntries(soldRows.map(r => [r.lot_id, Number(r.c)]));
+  const keepIds = new Set();
+  let order = 0;
+  for (const lot of lots) {
+    const found = lot.id && existing.find(e => e.id === lot.id);
+    const qty = Math.max(lot.qty, committed[lot.id] || 0);
+    if (found) {
+      await db.prepare('UPDATE ticket_types SET name=?,price=?,qty=?,sort_order=?,starts_at=?,ends_at=? WHERE id=? AND event_id=?')
+        .run(lot.name, lot.price, qty, order, lot.starts_at, lot.ends_at, lot.id, eventId);
+      keepIds.add(lot.id);
+    } else {
+      const ins = await db.prepare(
+        'INSERT INTO ticket_types (event_id,name,price,qty,sort_order,starts_at,ends_at) VALUES (?,?,?,?,?,?,?)')
+        .run(eventId, lot.name, lot.price, qty, order, lot.starts_at, lot.ends_at);
+      keepIds.add(ins.lastInsertRowid);
+    }
+    order++;
+  }
+  for (const e of existing) {
+    if (keepIds.has(e.id)) continue;
+    if ((committed[e.id] || 0) > 0)
+      await db.prepare('UPDATE ticket_types SET qty=?,sort_order=? WHERE id=?')
+        .run(Math.max(Number(e.qty) || 0, committed[e.id]), order++, e.id);
+    else
+      await db.prepare('DELETE FROM ticket_types WHERE id=?').run(e.id);
+  }
+}
+// Bloco de lotes do formulário (criar/editar evento): linhas
+// repetíveis com nome, preço, quantidade, abertura e virada
+// opcionais + botão "adicionar lote". Sem JS também funciona: já
+// vêm 4 linhas (as vazias são ignoradas ao salvar).
+function lotsFields(lots = []) {
+  const rows = [...lots];
+  while (rows.length < 4) rows.push({});
+  const rowHtml = (lot, i) => `<div class="lotrow" style="border:2px solid #e6def7;border-radius:12px;padding:12px;margin:10px 0">
+        <b>Lote ${i + 1}</b>
+        <input type="hidden" name="lot_id_${i}" value="${lot.id || ''}">
+        <label>Nome do lote<input name="lot_name_${i}" placeholder="Ex.: Lote 1, Promocional, Pista" value="${esc(lot.name || '')}"></label>
+        <label>Preço (0 = grátis; pago a partir de R$ 1,00)<input name="lot_price_${i}" inputmode="decimal" placeholder="30,00" value="${lot.price !== undefined && lot.price !== '' ? esc(String(lot.price).replace('.', ',')) : ''}"></label>
+        <label>Quantidade neste lote<input name="lot_qty_${i}" type="number" min="1" placeholder="100" value="${lot.qty ?? ''}"></label>
+        <label>Abre em (opcional)<input name="lot_starts_${i}" type="datetime-local" value="${lotIsoToLocal(lot.starts_at)}"></label>
+        <label>Vira em (opcional — depois disso o próximo lote assume)<input name="lot_ends_${i}" type="datetime-local" value="${lotIsoToLocal(lot.ends_at)}"></label>
+      </div>`;
+  return `<h3 style="margin:18px 0 4px">🎟️ Lotes (virada automática)</h3>
+        <p class="muted">O site vende um lote por vez, na ordem. Quando o lote esgota a quantidade <b>ou</b> chega a data/hora de virada, o próximo assume sozinho — sem tu precisar mexer. Preço único? Cadastra só o Lote 1 e deixa o resto em branco.</p>
+        <div id="lots">${rows.map(rowHtml).join('')}</div>
+        <p><button type="button" class="btn-light" id="add-lot">+ Adicionar lote</button></p>
+        <script>
+        document.getElementById('add-lot').addEventListener('click', function(){
+          var box = document.getElementById('lots');
+          var i = box.querySelectorAll('.lotrow').length;
+          if (i >= 20) { alert('Máximo de 20 lotes.'); return; }
+          var div = document.createElement('div');
+          div.className = 'lotrow';
+          div.style.cssText = 'border:2px solid #e6def7;border-radius:12px;padding:12px;margin:10px 0';
+          div.innerHTML = '<b>Lote ' + (i+1) + '</b>' +
+            '<input type="hidden" name="lot_id_' + i + '" value="">' +
+            '<label>Nome do lote<input name="lot_name_' + i + '" placeholder="Ex.: Lote ' + (i+1) + '"></label>' +
+            '<label>Preço (0 = grátis; pago a partir de R$ 1,00)<input name="lot_price_' + i + '" inputmode="decimal" placeholder="40,00"></label>' +
+            '<label>Quantidade neste lote<input name="lot_qty_' + i + '" type="number" min="1" placeholder="100"></label>' +
+            '<label>Abre em (opcional)<input name="lot_starts_' + i + '" type="datetime-local"></label>' +
+            '<label>Vira em (opcional — depois disso o próximo lote assume)<input name="lot_ends_' + i + '" type="datetime-local"></label>';
+          box.appendChild(div);
+        });
+        </script>`;
+}
+
 const money = v => 'R$ ' + Number(v).toFixed(2).replace('.', ',');
 const code = p => p + '-' + crypto.randomBytes(3).toString('hex').toUpperCase().slice(0,4) + '-' + crypto.randomBytes(3).toString('hex').toUpperCase().slice(0,4);
 const hashPass = p => { const s = crypto.randomBytes(16).toString('hex'); return s + ':' + crypto.scryptSync(p, s, 32).toString('hex'); };
@@ -2589,50 +2805,112 @@ const server = http.createServer(async (req, res) => {
       const dest = safeNext(url.searchParams.get('next'));
       if (dest !== '/') return redirect(dest);
       const q = url.searchParams.get('q') || '';
-      const events = await db.prepare('SELECT e.id, e.title, e.date, e.time, e.city, e.venue, e.category, e.cover, t.min_price FROM events e LEFT JOIN (SELECT event_id, MIN(price) AS min_price FROM ticket_types GROUP BY event_id) t ON t.event_id=e.id WHERE LOWER(e.title) LIKE LOWER(?) OR LOWER(e.city) LIKE LOWER(?) ORDER BY e.date').all('%'+q+'%', '%'+q+'%');
+      const events = await db.prepare('SELECT e.id, e.title, e.date, e.time, e.city, e.venue, e.category, e.cover FROM events e WHERE LOWER(e.title) LIKE LOWER(?) OR LOWER(e.city) LIKE LOWER(?) ORDER BY e.date').all('%'+q+'%', '%'+q+'%');
+      // Preço da vitrine = preço do lote que está vendendo AGORA
+      // (virada automática), não o menor preço histórico — lote
+      // promocional esgotado não pode anunciar preço que não existe.
+      for (const e of events) {
+        const { lots, current, nextOpening } = await lotsWithStatus(e.id);
+        e.lot_count = lots.length;
+        e.current_lot = current;
+        e.next_opening = nextOpening;
+      }
+      const priceLine = e => {
+        if (e.current_lot) return `${e.lot_count > 1 ? esc(e.current_lot.name) + ' · ' : ''}${Number(e.current_lot.price) === 0 ? '<b>Grátis</b>' : '<b>' + money(e.current_lot.price) + '</b>'}${e.current_lot.remaining <= 20 ? ` · <span class="err">só restam ${e.current_lot.remaining}</span>` : ''}`;
+        if (e.next_opening) return `<span class="muted">Vendas abrem em ${lotFmtWhen(e.next_opening.starts_at)}</span>`;
+        return '<span class="err"><b>Esgotado</b></span>';
+      };
       return send(layout('Explorar', `<h1>Qual vai ser o próximo rolê?</h1>
         <form><input name="q" placeholder="Buscar evento, cidade ou local..." value="${esc(q)}"></form>
         ${events.map(e => `<div class="card">${coverHtml(e)}<h2><a href="/evento/${e.id}">${esc(e.title)}</a></h2>
         <p class="muted">${esc(e.date)} ${esc(e.time)} · ${esc(e.venue)} · ${esc(e.city)}</p>
-        <p>${e.min_price === 0 ? '<b>Grátis</b>' : 'a partir de <b>' + money(e.min_price) + '</b>'}</p></div>`).join('') || '<p>Nenhum evento ainda.</p>'}`, user));
+        <p>${priceLine(e)}</p></div>`).join('') || '<p>Nenhum evento ainda.</p>'}`, user));
     }
 
     const evMatch = url.pathname.match(/^\/evento\/(\d+)$/);
     if (evMatch && req.method === 'GET') {
       const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(evMatch[1]);
       if (!ev) return send(layout('Não achei', '<p>Evento não encontrado.</p>', user), 404);
-      const types = await db.prepare('SELECT * FROM ticket_types WHERE event_id=?').all(ev.id);
-      return send(layout(ev.title, `${coverHtml(ev, true)}<h1>${esc(ev.title)}</h1><p class="muted">${esc(ev.date)} ${esc(ev.time)} · ${esc(ev.venue)} · ${esc(ev.city)}</p>
-        <p>${esc(ev.description)}</p>
-        <form method="post" action="/comprar/${ev.id}" class="card"><h3>Comprar ingresso</h3>
-        ${types.map(t => `<label>${esc(t.name)} — ${t.price === 0 ? 'Grátis' : money(t.price)}<input type="number" name="qty_${t.id}" min="0" max="10" value="0"></label>`).join('')}
+      // Lotes com virada automática: só o lote atual vende; os outros
+      // aparecem com a situação (esgotado, encerrado, em breve, próximo).
+      const { lots, current, nextOpening } = await lotsWithStatus(ev.id);
+      const lotStateLabel = {
+        'vendendo': l => `<b style="color:#15803d">Vendendo agora</b>${l.remaining <= 20 ? ` · só restam <b>${l.remaining}</b>` : ''}${l.ends_at ? ` · vira em ${lotFmtWhen(l.ends_at)}` : ''}`,
+        'esgotado': () => '<span class="err">Esgotado</span>',
+        'encerrado': l => `<span class="muted">Encerrado${l.ends_at ? ' em ' + lotFmtWhen(l.ends_at) : ''}</span>`,
+        'em-breve': l => `<span class="muted">Abre em ${lotFmtWhen(l.starts_at)}</span>`,
+        'aguardando': () => '<span class="muted">Próximo lote</span>',
+      };
+      const lotsHtml = lots.length > 1 ? `<div class="card"><h3 style="margin-top:0">Lotes</h3>
+        ${lots.map(l => `<p style="margin:6px 0"><b>${esc(l.name)}</b> — ${Number(l.price) === 0 ? 'Grátis' : money(l.price)} · ${lotStateLabel[l.state](l)}</p>`).join('')}
+        <p class="muted">Quando um lote esgota ou chega a data de virada, o próximo assume automaticamente.</p></div>` : '';
+      const buyHtml = current ? `<form method="post" action="/comprar/${ev.id}" class="card"><h3>Comprar ingresso</h3>
+        <label>${esc(current.name)} — ${Number(current.price) === 0 ? 'Grátis' : money(current.price)}${current.remaining <= 20 ? ` (só restam ${current.remaining})` : ''}<input type="number" name="qty" min="1" max="${Math.min(10, current.remaining)}" value="1"></label>
+        <input type="hidden" name="lot_id" value="${current.id}">
         <label>Teu nome<input name="buyer_name" required value="${esc(user?.name || '')}"></label>
         <label>Teu e-mail (o ingresso vai pra ele)<input name="buyer_email" type="email" required value="${esc(user?.email || '')}"></label>
         <label>CPF (só se for pagar no Pix e o banco pedir)<input name="buyer_cpf" inputmode="numeric" placeholder="000.000.000-00"></label>
         <label class="payopt"><input type="radio" name="payment_method" value="pix" checked><b>Pix</b> — QR Code aqui na página, paga de qualquer banco</label>
         <label class="payopt"><input type="radio" name="payment_method" value="cartao"><b>Cartão</b> — continua na tela segura do Mercado Pago (dá pra parcelar)</label>
         <button>Ir pro pagamento</button>
-        <p class="muted">Evento grátis confirma na hora.</p></form>`, user));
+        <p class="muted">Evento grátis confirma na hora.</p></form>`
+        : `<div class="card"><h3>Comprar ingresso</h3><p class="err">${nextOpening
+            ? `As vendas do próximo lote (${esc(nextOpening.name)} — ${Number(nextOpening.price) === 0 ? 'Grátis' : money(nextOpening.price)}) abrem em <b>${lotFmtWhen(nextOpening.starts_at)}</b>.`
+            : 'Ingressos esgotados pra esse evento.'}</p></div>`;
+      return send(layout(ev.title, `${coverHtml(ev, true)}<h1>${esc(ev.title)}</h1><p class="muted">${esc(ev.date)} ${esc(ev.time)} · ${esc(ev.venue)} · ${esc(ev.city)}</p>
+        <p>${esc(ev.description)}</p>
+        ${lotsHtml}
+        ${buyHtml}`, user));
     }
 
     const buyMatch = url.pathname.match(/^\/comprar\/(\d+)$/);
     if (buyMatch && req.method === 'POST') {
       const ev = await db.prepare('SELECT * FROM events WHERE id=?').get(buyMatch[1]);
+      if (!ev) return send(layout('Não achei', '<p>Evento não encontrado.</p>', user), 404);
       const form = await parseBody(req);
-      const types = await db.prepare('SELECT * FROM ticket_types WHERE event_id=?').all(ev.id);
-      const items = types.map(t => ({ ...t, qty: Math.min(10, Math.max(0, Number(form['qty_' + t.id]) || 0)) })).filter(i => i.qty > 0);
-      if (!items.length) return send(layout('Ops', '<p class="err">Escolhe pelo menos 1 ingresso.</p>', user));
-      const total = items.reduce((s, i) => s + i.price * i.qty, 0);
-      if (total > 0 && total < MP_MIN_PAID) return send(layout('Ops', '<p class="err">Compra paga abaixo de R$ 1,00 não libera o Pix no Mercado Pago. O organizador precisa ajustar o preço do ingresso pra R$ 1,00 ou mais (ou deixar grátis).</p>', user));
       if (!String(form.buyer_name || '').trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.buyer_email || ''))
         return send(layout('Ops', '<p class="err">Preenche teu nome e um e-mail válido — o ingresso vai pra ele.</p><p><a href="/evento/' + ev.id + '">Voltar</a></p>', user));
-      const method = form.payment_method === 'cartao' ? 'cartao' : 'pix';
-      const orderCode = code('PED');
-      const ord = await db.prepare('INSERT INTO orders (code,event_id,buyer_name,buyer_email,total,fee,payment_method) VALUES (?,?,?,?,?,?,?)')
-        .run(orderCode, ev.id, form.buyer_name.trim(), form.buyer_email.trim(), total, +(total * FEE).toFixed(2), total === 0 ? '' : method);
-      for (const i of items) for (let n = 0; n < i.qty; n++)
-        await db.prepare('INSERT INTO tickets (order_id,code,ticket_type_name) VALUES (?,?,?)').run(ord.lastInsertRowid, code('ING'), i.name);
-      const order = await db.prepare('SELECT * FROM orders WHERE id=?').get(ord.lastInsertRowid);
+      const qtyWanted = Math.min(10, Math.max(0, Math.floor(Number(form.qty) || 0)));
+      if (!qtyWanted) return send(layout('Ops', '<p class="err">Escolhe pelo menos 1 ingresso.</p><p><a href="/evento/' + ev.id + '">Voltar</a></p>', user));
+      // Reserva dentro de transação: confere o lote atual e o estoque
+      // de novo na hora de gravar — duas compras ao mesmo tempo pelo
+      // último ingresso não passam as duas (no Postgres, o SELECT …
+      // FOR UPDATE nos lotes serializa quem compra o mesmo evento).
+      // Se o lote virou entre abrir a página e pagar (esgotou ou
+      // chegou a data), a compra NÃO sai pelo preço velho: volta pra
+      // página do evento pra pessoa ver o lote novo e confirmar.
+      let reserved;
+      try {
+        reserved = await db.transaction(async tx => {
+          if (pool) await tx.prepare('SELECT id FROM ticket_types WHERE event_id=? FOR UPDATE').all(ev.id);
+          const { current, nextOpening } = await lotsWithStatus(ev.id);
+          if (!current) return { error: nextOpening
+            ? `As vendas do próximo lote (${nextOpening.name}) abrem em ${lotFmtWhen(nextOpening.starts_at)}.`
+            : 'Ingressos esgotados pra esse evento.' };
+          if (Number(form.lot_id) && Number(form.lot_id) !== current.id)
+            return { error: `O lote virou! Agora está vendendo o ${current.name} por ${Number(current.price) === 0 ? 'Grátis' : money(current.price)}. Confere na página do evento e compra de novo.` };
+          if (qtyWanted > current.remaining)
+            return { error: current.remaining === 1
+              ? `Só resta 1 ingresso no ${current.name}. Diminui a quantidade e tenta de novo.`
+              : `Só restam ${current.remaining} ingressos no ${current.name}. Diminui a quantidade e tenta de novo.` };
+          const total = Math.round(Number(current.price) * qtyWanted * 100) / 100;
+          if (total > 0 && total < MP_MIN_PAID)
+            return { error: 'Compra paga abaixo de R$ 1,00 não libera o Pix no Mercado Pago. O organizador precisa ajustar o preço do ingresso pra R$ 1,00 ou mais (ou deixar grátis).' };
+          const method = form.payment_method === 'cartao' ? 'cartao' : 'pix';
+          const orderCode = code('PED');
+          const ord = await tx.prepare('INSERT INTO orders (code,event_id,buyer_name,buyer_email,total,fee,payment_method) VALUES (?,?,?,?,?,?,?)')
+            .run(orderCode, ev.id, form.buyer_name.trim(), form.buyer_email.trim(), total, +(total * FEE).toFixed(2), total === 0 ? '' : method);
+          for (let n = 0; n < qtyWanted; n++)
+            await tx.prepare('INSERT INTO tickets (order_id,code,ticket_type_name,ticket_type_id) VALUES (?,?,?,?)')
+              .run(ord.lastInsertRowid, code('ING'), current.name, current.id);
+          return { orderId: ord.lastInsertRowid, orderCode, total, method, lot: current, qty: qtyWanted };
+        });
+      } catch (e) { console.error('comprar', ev.id, e.message); throw e; }
+      if (reserved.error)
+        return send(layout('Ops', `<p class="err">${esc(reserved.error)}</p><p><a href="/evento/${ev.id}">Voltar pro evento</a></p>`, user));
+      const { total, method, orderCode } = reserved;
+      const items = [{ ...reserved.lot, qty: reserved.qty }];
+      const order = await db.prepare('SELECT * FROM orders WHERE id=?').get(reserved.orderId);
       if (total === 0) { await confirmOrder(order); return redirect('/pedido/' + orderCode); }
       if (!MP_TOKEN) return send(layout('Pagamento', '<p class="err">Pagamento ainda não conectado (falta MP_ACCESS_TOKEN no servidor). Pedido ' + orderCode + ' ficou pendente.</p>', user));
       if (method === 'pix') {
@@ -2897,12 +3175,11 @@ const server = http.createServer(async (req, res) => {
         const f = await parseBody(req);
         const cover = validCover(f.cover_data || f.cover_url);
         if (cover === null) return send(layout('Novo evento', '<p class="err">Capa inválida: usa foto JPG/PNG/WebP ou link https de imagem.</p><p><a href="/organizar/novo">Voltar</a></p>', user));
-        const price = Number(String(f.price).replace(',', '.')) || 0;
-        if (price > 0 && price < MP_MIN_PAID) return send(layout('Novo evento', '<p class="err">Ingresso pago tem que ser R$ 1,00 ou mais — abaixo disso o Mercado Pago esconde o Pix. Ou coloca 0 (grátis).</p><p><a href="/organizar/novo">Voltar</a></p>', user));
+        const parsed = parseLotsForm(f);
+        if (parsed.error) return send(layout('Novo evento', `<p class="err">${esc(parsed.error)}</p><p><a href="/organizar/novo">Voltar</a></p>`, user));
         const ev = await db.prepare('INSERT INTO events (owner_id,title,description,date,time,city,venue,cover) VALUES (?,?,?,?,?,?,?,?)')
           .run(user.id, f.title, f.description || '', f.date, f.time || '', f.city || '', f.venue || '', cover);
-        await db.prepare('INSERT INTO ticket_types (event_id,name,price,qty) VALUES (?,?,?,?)')
-          .run(ev.lastInsertRowid, f.ticket_name || 'Ingresso', price, Number(f.qty) || 100);
+        await saveLots(ev.lastInsertRowid, parsed.lots);
         return redirect('/organizar');
       }
       return send(layout('Novo evento', `<h1>Criar evento</h1><form method="post" class="card">
@@ -2913,9 +3190,7 @@ const server = http.createServer(async (req, res) => {
         <label>Cidade<input name="city" value="Planaltina-DF"></label>
         <label>Local<input name="venue"></label>
         ${coverFields()}
-        <label>Nome do ingresso<input name="ticket_name" value="Ingresso"></label>
-        <label>Preço (0 = grátis; pago a partir de R$ 1,00 pro Pix aparecer)<input name="price" value="30,00"></label>
-        <label>Quantidade<input name="qty" type="number" value="100"></label>
+        ${lotsFields([{ name: 'Lote 1', price: 30, qty: 100 }])}
         <button>Publicar evento</button></form>`, user));
     }
 
@@ -2924,7 +3199,7 @@ const server = http.createServer(async (req, res) => {
       if (!user) return redirect('/entrar');
       const ev = await db.prepare('SELECT * FROM events WHERE id=? AND owner_id=?').get(editMatch[1], user.id);
       if (!ev) return send(layout('Não achei', '<p>Evento não encontrado ou não é teu.</p>', user), 404);
-      const tt = await db.prepare('SELECT * FROM ticket_types WHERE event_id=? ORDER BY id LIMIT 1').get(ev.id) || { name: 'Ingresso', price: 0, qty: 100 };
+      const { lots: currentLots } = await lotsWithStatus(ev.id);
       if (req.method === 'POST') {
         const f = await parseBody(req);
         let cover = ev.cover || '';
@@ -2932,12 +3207,11 @@ const server = http.createServer(async (req, res) => {
           cover = validCover(f.cover_data || f.cover_url);
           if (cover === null) return send(layout('Editar evento', '<p class="err">Capa inválida: usa foto JPG/PNG/WebP ou link https de imagem.</p><p><a href="/organizar/editar/' + ev.id + '">Voltar</a></p>', user));
         } else if (f.remove_cover) cover = '';
-        const price = Number(String(f.price).replace(',', '.')) || 0;
-        if (price > 0 && price < MP_MIN_PAID) return send(layout('Editar evento', '<p class="err">Ingresso pago tem que ser R$ 1,00 ou mais — abaixo disso o Mercado Pago esconde o Pix. Ou coloca 0 (grátis).</p><p><a href="/organizar/editar/' + ev.id + '">Voltar</a></p>', user));
+        const parsed = parseLotsForm(f);
+        if (parsed.error) return send(layout('Editar evento', `<p class="err">${esc(parsed.error)}</p><p><a href="/organizar/editar/${ev.id}">Voltar</a></p>`, user));
         await db.prepare('UPDATE events SET title=?,description=?,date=?,time=?,city=?,venue=?,cover=? WHERE id=? AND owner_id=?')
           .run(f.title, f.description || '', f.date, f.time || '', f.city || '', f.venue || '', cover, ev.id, user.id);
-        if (tt.id) await db.prepare('UPDATE ticket_types SET name=?,price=?,qty=? WHERE id=?')
-          .run(f.ticket_name || 'Ingresso', price, Number(f.qty) || 100, tt.id);
+        await saveLots(ev.id, parsed.lots);
         return redirect('/organizar');
       }
       return send(layout('Editar evento', `<h1>Editar evento</h1><form method="post" class="card">
@@ -2949,9 +3223,10 @@ const server = http.createServer(async (req, res) => {
         <label>Local<input name="venue" value="${esc(ev.venue)}"></label>
         ${coverFields(ev)}
         ${ev.cover ? '<label><input type="checkbox" name="remove_cover" value="1" style="width:auto"> Remover a capa atual</label>' : ''}
-        <label>Nome do ingresso<input name="ticket_name" value="${esc(tt.name)}"></label>
-        <label>Preço (0 = grátis; pago a partir de R$ 1,00 pro Pix aparecer)<input name="price" value="${String(tt.price).replace('.', ',')}"></label>
-        <label>Quantidade<input name="qty" type="number" value="${tt.qty}"></label>
+        ${currentLots.length ? `<div class="card" style="background:#faf8ff"><h3 style="margin-top:0">Situação dos lotes agora</h3>
+          ${currentLots.map(l => `<p style="margin:6px 0"><b>${esc(l.name)}</b> — ${Number(l.price) === 0 ? 'Grátis' : money(l.price)} · vendidos <b>${l.sold}</b>${l.held ? ` · reservados aguardando pagamento <b>${l.held}</b>` : ''} · restam <b>${l.remaining}</b> de ${l.qty} · ${{ 'vendendo': '<b style="color:#15803d">vendendo agora</b>', 'esgotado': '<span class="err">esgotado</span>', 'encerrado': 'encerrado (data de virada passou)', 'em-breve': 'abre em ' + lotFmtWhen(l.starts_at), 'aguardando': 'aguardando a vez' }[l.state]}${l.ends_at && l.state === 'vendendo' ? ` · vira em ${lotFmtWhen(l.ends_at)}` : ''}</p>`).join('')}
+          <p class="muted">Lote com ingresso vendido não some nem encolhe abaixo do já vendido, mesmo se tu apagar a linha dele aqui embaixo.</p></div>` : ''}
+        ${lotsFields(currentLots)}
         <button>Salvar alterações</button></form>
         <form method="post" action="/organizar/excluir/${ev.id}" onsubmit="return confirm('Excluir este evento? Não tem volta.')"><button class="btn-danger">Excluir evento</button></form>`, user));
     }
@@ -3356,4 +3631,4 @@ if (require.main === module) {
     Number(process.env.PAYOUT_INTERVAL_MS) || 60 * 60 * 1000).unref();
 })();
 }
-module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundNoticeEmail, sendRefundNoticeEmail, requestRefund, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage, buildPasswordResetEmail, requestPasswordReset, resetPassword, forgotPage, resetPage, processPayouts, buildPayoutPayload, normalizePixKey, maskPixKey, payoutDueAt, signPayoutBody, buildPayoutPaidEmail, ownerEmail, isSiteOwner, markPayoutPaidManually, deleteEventCascade, cleanupOrphanTestEvents, validEmail, changeAccountEmail, jsqrScript };
+module.exports = { buildPreferencePayload, buildPixPaymentPayload, MP_MIN_PAID, server, db, initDb, smtpPortsToTry, isSmtpConnectionError, sendMailWithFallback, sendTicketEmail, resendPendingEmails, buildTicketEmail, buildRefundEmail, sendRefundEmail, refundOrder, buildRefundNoticeEmail, sendRefundNoticeEmail, requestRefund, isBuyerOwner, refundRequestBlock, safeNext, destFor, entryPage, buildPasswordResetEmail, requestPasswordReset, resetPassword, forgotPage, resetPage, processPayouts, buildPayoutPayload, normalizePixKey, maskPixKey, payoutDueAt, signPayoutBody, buildPayoutPaidEmail, ownerEmail, isSiteOwner, markPayoutPaidManually, deleteEventCascade, cleanupOrphanTestEvents, validEmail, changeAccountEmail, jsqrScript, lotsWithStatus, parseLotsForm, saveLots, lotDateToIso, lotIsoToLocal, lotFmtWhen };
